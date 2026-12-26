@@ -649,12 +649,15 @@ final class ProgressStore {
     /// Every mutation of the detached scratch candidate is synchronous and private. No
     /// irreversible view or external Game Center event can observe it before cloud acknowledgement.
     static func reduceCanonicalSolo(snapshot: Data, command: CanonicalSoloCommand,
-                                    operationID: UUID, trustedDate: Date, activeElapsed: TimeInterval = 0, mockScope: CanonicalScope? = nil,
+                                    operationID: UUID, trustedDate: Date, activeElapsed: TimeInterval = 0, firstMazeStroke: Bool = false, mockScope: CanonicalScope? = nil,
                                     authorityScope: CanonicalScope? = nil, confirmedEvents: Set<String> = [],
                                     weeklyBoards: WeeklyLeagueBoardMap? = nil) throws -> CanonicalSoloReduction {
         let prior = try JSONDecoder().decode(SaveData.self, from: snapshot)
         guard activeElapsed.isFinite, activeElapsed >= 0, activeElapsed <= 15 else {
             throw CanonicalSyncError.invalidIntent
+        }
+        if firstMazeStroke {
+            guard case .board(_, _, .mazeDraw(cells: _)) = command, activeElapsed > 0 else { throw CanonicalSyncError.invalidIntent }
         }
         let scratch = try canonicalScratch(prior, trustedDate: trustedDate, mockScope: mockScope)
         let policy = AccessPolicy(entitlements: scratch.canonicalMockEntitlements)
@@ -785,7 +788,15 @@ final class ProgressStore {
             }
             // Only the coordinator may supply an admitted monotonic active duration; a
             // disconnected/paused session never accrues it. The first action starts the clock.
-            if existing.leagueAttempt == nil && existing.isTimed && ClockStart.isRunning(existing) { result.elapsed += activeElapsed }
+            let needsFirstMazeClock = existing.puzzle.kind == .maze && existing.leagueAttempt == nil &&
+                existing.isTimed && !ClockStart.isRunning(existing) && {
+                    if case .mazeDraw = action { return true }
+                    return false
+                }()
+            guard needsFirstMazeClock == firstMazeStroke else { throw CanonicalSyncError.invalidIntent }
+            if existing.leagueAttempt == nil && existing.isTimed && (ClockStart.isRunning(existing) || firstMazeStroke) {
+                result.elapsed += activeElapsed
+            }
             guard result.elapsed.isFinite, result.elapsed >= 0 else { throw CanonicalSyncError.invalidIntent }
             cost = action.photonCost
             guard scratch.spendTokens(cost) else { throw CanonicalSyncError.invalidIntent }

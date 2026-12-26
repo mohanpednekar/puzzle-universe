@@ -462,6 +462,42 @@ final class GameHapticsTests: XCTestCase {
     }
 
     @MainActor
+    func testMazeGestureCannotCrossPauseSameSeedRestartOrSaveReplacement() async throws {
+        let (model, store, haptics) = try await makeGame(.new(.maze, .beginner), suite: "Maze-gesture-fence")
+        defer { model.stop() }
+        let puzzle = try XCTUnwrap(model.puzzle)
+        let route = MazePath.solution(in: puzzle)
+        let action = CanonicalBoardAction.mazeDraw(cells: Array(route.prefix(2)))
+        let paused = try XCTUnwrap(model.beginMazeGesture())
+        model.pause()
+        model.isPaused = false
+        model.mazeAction(action, gestureElapsed: 1, gesture: paused)
+        XCTAssertTrue(model.session?.mazeEdges.isEmpty == true)
+        XCTAssertFalse(model.clockRunning)
+        let restarted = try XCTUnwrap(model.beginMazeGesture())
+        model.restart()
+        XCTAssertEqual(model.puzzle?.id, puzzle.id)
+        model.mazeAction(action, gestureElapsed: 1, gesture: restarted)
+        XCTAssertTrue(model.session?.mazeEdges.isEmpty == true)
+        let cancelled = try XCTUnwrap(model.beginMazeGesture())
+        model.cancelMazeGesture(cancelled)
+        model.mazeAction(action, gestureElapsed: 1, gesture: cancelled)
+        XCTAssertTrue(model.session?.mazeEdges.isEmpty == true)
+        haptics.clear()
+        let accepted = try XCTUnwrap(model.beginMazeGesture())
+        model.mazeAction(action, gestureElapsed: 1, gesture: accepted)
+        XCTAssertEqual(model.session?.mazeEdges.count, 1)
+        XCTAssertEqual(model.session?.elapsed, 1)
+        let before = model.session
+        model.mazeAction(.mazeDraw(cells: Array(route.prefix(3))), gestureElapsed: 1, gesture: accepted)
+        XCTAssertEqual(model.session, before, "a consumed gesture cannot be replayed")
+        let replaced = try XCTUnwrap(model.beginMazeGesture())
+        store.replaceSave(with: SaveData())
+        model.mazeAction(.mazeDraw(cells: Array(route.prefix(3))), gesture: replaced)
+        XCTAssertEqual(model.session, before)
+    }
+
+    @MainActor
     func testMazePathIsPlacedClearedAndPainted() async throws {
         let (model, _, haptics) = try await makeGame(.new(.maze, .easy), suite: "GameHaptics-maze")
         defer { model.stop() }

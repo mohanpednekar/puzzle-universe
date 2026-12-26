@@ -51,6 +51,70 @@ final class CanonicalSoloAuthorityTests: XCTestCase {
     }
 
     @MainActor
+    func testMazeGestureEvidenceIsAttemptScopedOneUseAndMonotonic() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = FileCanonicalJournal(file: dir.appendingPathComponent("maze-journal"))
+        let storage = SoloTestCAS(try initialState())
+        let controller = CanonicalSoloAuthority(scope: scope, deviceID: UUID(), storage: storage,
+                                                journal: journal, trustedDate: { [date] in date })
+        await controller.connect()
+        try await controller.start(.new(.maze, .beginner))
+        let puzzle = try XCTUnwrap(controller.admittedSession?.puzzle)
+        let complete = CanonicalBoardAction.mazeDraw(cells: MazePath.solution(in: puzzle))
+        let before = controller.confirmed
+        let cancelled = UUID()
+        XCTAssertTrue(controller.beginMazeGesture(cancelled))
+        controller.cancelMazeGesture(cancelled)
+        do { try await controller.play(complete, mazeToken: cancelled); XCTFail("cancelled gesture committed") } catch {}
+        XCTAssertEqual(controller.confirmed, before)
+        let stale = UUID()
+        XCTAssertTrue(controller.beginMazeGesture(stale))
+        try await controller.restart()
+        XCTAssertEqual(controller.admittedSession?.puzzle.id, puzzle.id)
+        let restarted = controller.confirmed
+        do { try await controller.play(complete, mazeToken: stale); XCTFail("stale gesture committed") } catch {}
+        XCTAssertEqual(controller.confirmed, restarted)
+        let valid = UUID()
+        XCTAssertTrue(controller.beginMazeGesture(valid))
+        try await Task.sleep(for: .milliseconds(25))
+        try await controller.play(complete, mazeToken: valid)
+        let solved = try XCTUnwrap(controller.admittedSession)
+        XCTAssertTrue(solved.completed)
+        XCTAssertGreaterThanOrEqual(solved.elapsed, 0.02)
+        XCTAssertLessThanOrEqual(solved.elapsed, 15)
+        let after = controller.confirmed
+        do { try await controller.play(complete, mazeToken: valid); XCTFail("replayed gesture committed") } catch {}
+        XCTAssertEqual(controller.confirmed, after)
+    }
+
+    @MainActor
+    func testMazeAccessibleSingleEdgeStartsClockWithoutViewDuration() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let controller = CanonicalSoloAuthority(scope: scope, deviceID: UUID(),
+            storage: SoloTestCAS(try initialState()), journal: FileCanonicalJournal(file: dir.appendingPathComponent("maze-accessible")),
+            trustedDate: { [date] in date })
+        await controller.connect()
+        try await controller.start(.new(.maze, .beginner))
+        let puzzle = try XCTUnwrap(controller.admittedSession?.puzzle)
+        let route = MazePath.solution(in: puzzle)
+        // Same synchronous evidence reservation/one-direction command as a
+        // VoiceOver or hardware keyboard action, without a touch or view duration.
+        let token = UUID()
+        XCTAssertTrue(controller.beginMazeGesture(token))
+        try await controller.play(.mazeDraw(cells: Array(route.prefix(2))), mazeToken: token)
+        let partial = try XCTUnwrap(controller.admittedSession)
+        XCTAssertEqual(partial.mazeEdges.count, 1)
+        XCTAssertTrue(ClockStart.isRunning(partial))
+        XCTAssertGreaterThan(partial.elapsed, 0)
+        let next = UUID()
+        XCTAssertTrue(controller.beginMazeGesture(next))
+        try await controller.play(.mazeDraw(cells: Array(route.dropFirst())), mazeToken: next)
+        XCTAssertTrue(controller.admittedSession?.completed == true)
+    }
+
+    @MainActor
     func testVerifiedLeagueSettlementLostAckRecoversOnceAndRetainsProof() async throws {
         let calendar = CanonicalCalendar.globalLeague
         let monday = DayKey(year: 2027, month: 1, day: 4)

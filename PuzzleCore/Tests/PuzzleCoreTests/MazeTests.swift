@@ -135,6 +135,54 @@ final class MazeTests: XCTestCase {
         }
     }
 
+    func testCorruptExplicitHistoryNeverPartiallyUndoesOrMutates() throws {
+        let p = Maze.generate(difficulty: .medium, seed: 9)
+        let path = MazePath.solution(in: p)
+        var session = GameSession(puzzle: p)
+        XCTAssertTrue(session.drawMaze(Array(path.prefix(3))))
+        let encoded = try JSONEncoder().encode(session)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let moves = try XCTUnwrap(raw["history"] as? [[String: Any]])
+        XCTAssertEqual(moves.count, 2)
+        for variant in 0..<4 {
+            var changed = raw
+            var history = moves
+            switch variant {
+            case 0:
+                // A legacy record sharing the newest explicit group used to be
+                // removed after a valid edge had already been popped.
+                history[0].removeValue(forKey: "mazeEdge")
+                history[0].removeValue(forKey: "mazeWasDrawn")
+            case 1: history[0] = history[1] // duplicate edge in one group
+            case 2: history[0]["mazeWasDrawn"] = true // impossible polarity
+            default: changed["pendingMazeEdges"] = [moves[0]["mazeEdge"]!, moves[0]["mazeEdge"]!]
+            }
+            changed["history"] = history
+            var corrupt = try JSONDecoder().decode(GameSession.self, from: JSONSerialization.data(withJSONObject: changed))
+            let before = corrupt
+            XCTAssertFalse(corrupt.hasValidMazeState)
+            XCTAssertNil(corrupt.undo())
+            XCTAssertFalse(corrupt.drawMaze(Array(path.prefix(4))))
+            XCTAssertEqual(corrupt, before)
+            XCTAssertThrowsError(try CanonicalBoardAction.undo.replay(on: corrupt))
+        }
+    }
+
+    func testLargeRemovalAccountingUsesBoundedWideArithmetic() throws {
+        let p = Maze.generate(difficulty: .expert, seed: 1)
+        let route = MazePath.solution(in: p)
+        var session = GameSession(puzzle: p)
+        XCTAssertTrue(session.drawMaze(Array(route.prefix(25))))
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
+        raw["mazeRemovalCount"] = 999_000
+        session = try JSONDecoder().decode(GameSession.self, from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertTrue(session.hasValidMazeState)
+        XCTAssertEqual(session.nextUndoPenaltySeconds, 24 * 999_000 + 24 * 23 / 2)
+        XCTAssertNotNil(session.undo())
+        XCTAssertEqual(session.mazeRemovals, 999_024)
+        XCTAssertTrue(session.hasValidMazeState)
+    }
+
     func testFrozenReferenceMatchesPreEdgeCalibration() {
         // Independently calculated from the previous source's SplitMix64 maze generator
         // and its marked-cell Hints/LeagueScoring decision loop. Do not rebaseline

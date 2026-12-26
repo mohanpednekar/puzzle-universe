@@ -369,7 +369,7 @@ function render() {
       }
     }
   }
-  $('boardInfo').textContent=[model.movesLeft!=null?`Moves left ${model.movesLeft}`:'',model.magicConstant!=null?`Target sum ${model.magicConstant}`:'',model.referenceSeconds!=null?`Reference ${Math.round(model.referenceSeconds)}s`:'',active&&model.mode==='practice'?'Clock runs even when the board is hidden or you leave':''].filter(Boolean).join(' · ')
+  $('boardInfo').textContent=[model.kind==='maze'&&model.nextMazeRemovalPenalty>0?`Remove edge +${model.nextMazeRemovalPenalty}s`:null,model.movesLeft!=null?`Moves left ${model.movesLeft}`:'',model.magicConstant!=null?`Target sum ${model.magicConstant}`:'',model.referenceSeconds!=null?`Reference ${Math.round(model.referenceSeconds)}s`:'',active&&model.mode==='practice'?'Clock runs even when the board is hidden or you leave':''].filter(Boolean).join(' · ')
   updateClock()
 }
 function card(text,label,action,disabled=false){

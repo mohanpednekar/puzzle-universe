@@ -70,6 +70,15 @@ final class CanonicalSoloAuthority {
     /// as a fallback. No production factory exists until that evidence is integrated.
     @ObservationIgnored private let trustedDate: @Sendable () async throws -> Date
     @ObservationIgnored private let clock = ContinuousClock()
+    private struct MazeGestureEvidence {
+        let token: UUID
+        let puzzleID: String
+        let attemptID: UUID
+        let generation: Int
+        let revision: UInt64
+        let since: ContinuousClock.Instant
+    }
+    @ObservationIgnored private var mazeGesture: MazeGestureEvidence?
     @ObservationIgnored private var activeSince: ContinuousClock.Instant?
     @ObservationIgnored private var watchLease: CanonicalWatchLease?
     @ObservationIgnored private var watchActiveSince: ContinuousClock.Instant?
@@ -110,6 +119,7 @@ final class CanonicalSoloAuthority {
     /// An in-flight operation may still commit: its durable intent is recovered later.
     func invalidate(clearAccount: Bool) {
         generation += 1
+        mazeGesture = nil
         disconnectWatch()
         leagueMirrorTask?.cancel()
         leagueMirrorTask = nil
@@ -125,6 +135,7 @@ final class CanonicalSoloAuthority {
     /// A normal foreground connection will not take ownership from another live writer.
     /// Call with takeover only from an explicit Continue here confirmation.
     func connect(takeover: Bool = false, watchLink: (@MainActor () -> Bool)? = nil) async {
+        mazeGesture = nil
         guard phase != .saving, phase != .synchronizing,
               watchLink?() ?? true else { return }
         disconnectWatch()
@@ -176,6 +187,7 @@ final class CanonicalSoloAuthority {
     /// If an operation is in flight or the network is uncertain, do not force-release:
     /// fence the UI and recover the original journal on the next foreground connection.
     func gracefulRelease() async {
+        mazeGesture = nil
         guard mayMutate else { invalidate(clearAccount: false); return }
         disconnectWatch()
         leagueMirrorTask?.cancel()
@@ -208,6 +220,7 @@ final class CanonicalSoloAuthority {
 
     /// No local resume writes or debit; the acknowledged attempt is the only board on offer.
     func resume(id: String) {
+        mazeGesture = nil
         disconnectWatch()
         admittedSession = nil
         activeSince = nil
@@ -230,6 +243,7 @@ final class CanonicalSoloAuthority {
     /// Fixed puzzle tiles are also resume entry points. Match only a saved, admitted
     /// session in the acknowledged snapshot, never regenerate an already-paid board.
     func resume(route: GameRoute) throws -> Bool {
+        mazeGesture = nil
         disconnectWatch()
         admittedSession = nil
         activeSince = nil
@@ -303,20 +317,51 @@ final class CanonicalSoloAuthority {
         try await execute(.restart(id: id, expectedAttempt: attempt), keepClock: false)
     }
 
-    func play(_ action: CanonicalBoardAction) async throws {
+    /// Transient evidence belongs to the acknowledged attempt and writer, not a
+    /// view-supplied duration. Beginning/cancelling a stroke persists nothing.
+    func beginMazeGesture(_ token: UUID) -> Bool {
+        guard let session = admittedSession, session.puzzle.kind == .maze, !session.completed,
+              let (id, attempt) = try? activeAttempt(), let revision = confirmed?.state.revision else { return false }
+        guard session.leagueAttempt != nil || !session.isTimed || !ClockStart.isRunning(session) || activeSince != nil else { return false }
+        mazeGesture = .init(token: token, puzzleID: id, attemptID: attempt,
+                            generation: generation, revision: revision, since: clock.now)
+        return true
+    }
+
+    func cancelMazeGesture(_ token: UUID) {
+        if mazeGesture?.token == token { mazeGesture = nil }
+    }
+
+    func play(_ action: CanonicalBoardAction, mazeToken: UUID? = nil) async throws {
         // Reopening an existing timed board must not silently resume.
         if let admittedSession, admittedSession.isTimed, admittedSession.leagueAttempt == nil,
            ClockStart.isRunning(admittedSession), activeSince == nil {
             throw CanonicalSyncError.invalidIntent
         }
         let (id, attempt) = try activeAttempt()
-        try await execute(.board(id: id, expectedAttempt: attempt, action: action), keepClock: true)
+        var firstMazeOrigin: ContinuousClock.Instant?
+        switch action {
+        case .mazeDraw, .mazeRemove:
+            guard let evidence = mazeGesture, evidence.token == mazeToken,
+                  evidence.puzzleID == id, evidence.attemptID == attempt,
+                  evidence.generation == generation, evidence.revision == confirmed?.state.revision,
+                  let admittedSession, (try? action.replay(on: admittedSession, admittedLeague: admittedSession.leagueAttempt != nil)) != nil
+            else { mazeGesture = nil; throw CanonicalSyncError.invalidIntent }
+            mazeGesture = nil
+            if admittedSession.isTimed, admittedSession.leagueAttempt == nil, !ClockStart.isRunning(admittedSession) {
+                firstMazeOrigin = evidence.since
+            }
+        default:
+            mazeGesture = nil
+        }
+        try await execute(.board(id: id, expectedAttempt: attempt, action: action), keepClock: true, firstMazeOrigin: firstMazeOrigin)
     }
 
     /// Periodic timer checkpoints (at most 15 s apart), and explicit pause/exit, share the
     /// same durable transaction. No render-frame mutations. The caller will need an actual
     /// visible-game timer/lifecycle integration before activation.
     func checkpoint(pausing: Bool) async throws {
+        if pausing { mazeGesture = nil }
         if activeSince == nil && admittedSession?.leagueAttempt == nil { return }
         let (id, attempt) = try activeAttempt()
         try await execute(.checkpoint(id: id, expectedAttempt: attempt), keepClock: !pausing)
@@ -648,20 +693,26 @@ final class CanonicalSoloAuthority {
         return (admittedSession.puzzle.id, id)
     }
 
-    private func execute(_ command: CanonicalSoloCommand, keepClock: Bool) async throws {
+    private func execute(_ command: CanonicalSoloCommand, keepClock: Bool, firstMazeOrigin: ContinuousClock.Instant? = nil) async throws {
         guard mayMutate, let read = confirmed, let writer = read.state.writer else {
             throw CanonicalSyncError.staleWriter
         }
         let attempt = generation
         let previousClock = activeSince
+        mazeGesture = nil
         // Physical monotonic active interval only. Waiting for acknowledgement is paused;
         // if a checkpoint was missed, do not silently grant an unbounded/tampered timer.
         let elapsed: TimeInterval
         if admittedSession?.leagueAttempt != nil { elapsed = 0 }
-        else if let previousClock {
-            let parts = previousClock.duration(to: clock.now).components
+        else if let origin = previousClock ?? firstMazeOrigin {
+            let parts = origin.duration(to: clock.now).components
             elapsed = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
         } else { elapsed = 0 }
+        // No first-stroke write if it exceeded the strict checkpoint budget.
+        // The board remains unchanged and a new bounded stroke can be attempted.
+        if firstMazeOrigin != nil && (!elapsed.isFinite || elapsed <= 0 || elapsed > 15) {
+            throw CanonicalSyncError.invalidIntent
+        }
         activeSince = nil
         phase = .saving
         do {
@@ -671,7 +722,7 @@ final class CanonicalSoloAuthority {
             let reduction: CanonicalSoloReduction
             do {
                 reduction = try ProgressStore.reduceCanonicalSolo(snapshot: read.state.snapshot,
-                    command: command, operationID: operation, trustedDate: now, activeElapsed: elapsed, mockScope: mockScope,
+                    command: command, operationID: operation, trustedDate: now, activeElapsed: elapsed, firstMazeStroke: firstMazeOrigin != nil, mockScope: mockScope,
                     authorityScope: scope, confirmedEvents: read.state.eventIDs, weeklyBoards: weeklyBoards)
             } catch {
                 // A known invalid command never entered the journal. Keep the original

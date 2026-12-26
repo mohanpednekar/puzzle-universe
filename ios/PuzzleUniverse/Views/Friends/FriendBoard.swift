@@ -21,7 +21,7 @@ struct FriendBoard: View {
     var body: some View {
         VStack(spacing: 14) {
             PuzzleBoard(session: preview ?? session, selected: input.selected, conflicts: (preview ?? session).conflicts,
-                        onTap: { tap($0) }, onPaint: { paint($0, isFirst: $1) }, onPaintEnd: { endStroke() }, onMaze: { action, _ in run(action) })
+                        onTap: { tap($0) }, onPaint: { paint($0, isFirst: $1) }, onPaintEnd: { endStroke() }, mazeLocked: locked, onMazeBegin: { locked ? nil : UUID() }, onMaze: { action, _, _ in run(action) })
                 .allowsHitTesting(!locked)
                 .frame(maxWidth: 640)
             controls
@@ -81,6 +81,10 @@ struct FriendBoard: View {
                     Haptics.shared.play(.toggle)
                 }
             }
+        }
+        if kind == .maze, session.nextMazeRemovalPenaltySeconds > 0 {
+            Text("Remove edge +\(session.nextMazeRemovalPenaltySeconds)s")
+                .font(.caption.monospacedDigit())
         }
         if kind.usesNumberPad {
             NumberPad(session: session, tint: kind.color, noteMode: input.noteMode) { value in

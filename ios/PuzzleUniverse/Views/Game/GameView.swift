@@ -752,7 +752,10 @@ struct GameView: View {
         PuzzleBoard(session: session, selected: model.selected,
                     conflicts: store.settings.highlightConflicts ? model.conflicts : [], hintCells: model.hintCells,
                     highlightPeers: store.settings.highlightPeers, showRuleColors: store.settings.highlightConflicts,
-                    onTap: { model.tap($0) }, onPaint: { model.paint($0, isFirst: $1) }, onPaintEnd: { model.endPaint() }, onMaze: { model.mazeAction($0, gestureElapsed: $1) })
+                    onTap: { model.tap($0) }, onPaint: { model.paint($0, isFirst: $1) }, onPaintEnd: { model.endPaint() }, mazeGestureVersion: model.mazeGestureVersion,
+                    mazeLocked: model.isLocked, onMazeBegin: { model.beginMazeGesture() },
+                    onMazeCancel: { model.cancelMazeGesture($0) },
+                    onMaze: { model.mazeAction($0, gestureElapsed: $1, gesture: $2) })
     }
 
     @ViewBuilder
@@ -832,7 +835,7 @@ struct GameView: View {
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.5))
             case .maze:
-                Text("Swipe to draw. Tap a drawn edge to remove it.")
+                Text("Swipe to draw. Tap a drawn edge to remove it." + (session.nextMazeRemovalPenaltySeconds > 0 ? " +\(session.nextMazeRemovalPenaltySeconds)s per edge" : ""))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
@@ -1140,7 +1143,7 @@ struct RulesSheet: View {
                         }
                     }
                     if timed {
-                        Text("Undoing, erasing or overwriting your latest move is free. Going further back adds time: 1 second, then 2, and so on through the puzzle (more in higher leagues).")
+                        Text(kind == .maze ? "The first removed edge is free. Every further edge removed, including grouped Undo, adds 1 second, then 2, and so on (more in higher leagues)." : "Undoing, erasing or overwriting your latest move is free. Going further back adds time: 1 second, then 2, and so on through the puzzle (more in higher leagues).")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.6))
                             .fixedSize(horizontal: false, vertical: true)

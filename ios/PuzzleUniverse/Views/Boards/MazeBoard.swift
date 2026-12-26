@@ -8,10 +8,16 @@ struct MazeBoard: View {
     let conflicts: Set<Int>
     /// Cells the current hint points at.
     var hintCells: Set<Int> = []
-    let onAction: (CanonicalBoardAction, TimeInterval) -> Void
+    var gestureVersion: UUID? = nil
+    var locked = false
+    let onBegin: () -> UUID?
+    let onCancel: (UUID) -> Void
+    let onAction: (CanonicalBoardAction, TimeInterval, UUID) -> Void
+    @State private var gestureID: UUID?
 
     @State private var points: [MazePoint] = []
     @State private var strokeStart: ContinuousClock.Instant?
+    @State private var strokeInvalidated = false
     @FocusState private var keyboardCell: Int?
     /// Falls back to false when a drag ends or the system cancels it.
     @GestureState private var dragging = false
@@ -47,11 +53,16 @@ struct MazeBoard: View {
                 DragGesture(minimumDistance: 0)
                     .updating($dragging) { _, state, _ in state = true }
                     .onChanged { value in
-                        if points.isEmpty { strokeStart = ContinuousClock().now; points.append(point(value.startLocation, cell)) }
-                        if points.count < 8192 { points.append(point(value.location, cell)) }
+                        if points.isEmpty {
+                            guard !locked, !strokeInvalidated, let id = onBegin() else { return }
+                            gestureID = id
+                            strokeStart = ContinuousClock().now
+                            points.append(point(value.startLocation, cell))
+                        }
+                        if gestureID != nil, points.count < 8192 { points.append(point(value.location, cell)) }
                     }
                     .onEnded { value in
-                        if points.isEmpty { points.append(point(value.startLocation, cell)) }
+                        guard !locked, !strokeInvalidated, let id = gestureID, !points.isEmpty else { cancelStroke(); return }
                         if points.count < 8192 { points.append(point(value.location, cell)) }
                         let moved = points.contains {
                             hypot($0.x - points[0].x, $0.y - points[0].y) * Double(cell) >= 6
@@ -61,23 +72,42 @@ struct MazeBoard: View {
                             let parts = start.duration(to: ContinuousClock().now).components
                             return max(0, Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
                         } ?? 0
-                        points = []; strokeStart = nil
+                        points = []; strokeStart = nil; gestureID = nil
                         if moved {
-                            guard cells.count >= 2 else { return }
-                            onAction(.mazeDraw(cells: cells), duration)
+                            guard cells.count >= 2 else { onCancel(id); return }
+                            onAction(.mazeDraw(cells: cells), duration, id)
                         } else if let edge = MazePath.edge(at: point(value.startLocation, cell),
                                                           drawn: session.mazeEdges, in: puzzle) {
-                            onAction(.mazeRemove(edge), 0)
-                        }
+                            onAction(.mazeRemove(edge), 0, id)
+                        } else { onCancel(id) }
                     }
             )
             .onChange(of: dragging) { _, active in
-                if !active { points = []; strokeStart = nil }
+                if !active { cancelStroke(); strokeInvalidated = false }
             }
-            .onChange(of: session.puzzle.id) { _, _ in points = []; strokeStart = nil; keyboardCell = nil }
+            .onChange(of: session.puzzle.id) { _, _ in invalidateStroke(); keyboardCell = nil }
+            .onChange(of: gestureVersion) { _, _ in invalidateStroke() }
+            .onChange(of: session.history) { _, _ in invalidateStroke() }
+            .onChange(of: locked) { _, value in if value { invalidateStroke() } }
+            .onDisappear { invalidateStroke() }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func cancelStroke() {
+        if let id = gestureID { onCancel(id) }
+        gestureID = nil; points = []; strokeStart = nil
+    }
+
+    private func invalidateStroke() {
+        if dragging || gestureID != nil { strokeInvalidated = true }
+        cancelStroke()
+    }
+
+    private func namedAction(_ action: CanonicalBoardAction) {
+        guard !locked, let id = onBegin() else { return }
+        onAction(action, 0, id)
     }
 
     private func point(_ location: CGPoint, _ cell: CGFloat) -> MazePoint {
@@ -193,9 +223,9 @@ struct MazeBoard: View {
                     }
                     guard MazePath.neighbors(of: i, in: puzzle).contains(next) else { return .handled }
                     if press.modifiers.contains(.shift) && !press.modifiers.contains(.option) {
-                        onAction(.mazeDraw(cells: [i,next]), 0)
+                        namedAction(.mazeDraw(cells: [i,next]))
                     } else if press.modifiers.contains(.option) && !press.modifiers.contains(.shift) {
-                        onAction(.mazeRemove(MazeEdge(i,next)), 0)
+                        namedAction(.mazeRemove(MazeEdge(i,next)))
                     }
                     keyboardCell = next
                     return .handled
@@ -208,9 +238,9 @@ struct MazeBoard: View {
                     ForEach(MazePath.neighbors(of: i, in: puzzle), id: \.self) { next in
                         let edge = MazeEdge(i, next)
                         if session.mazeEdges.contains(edge) {
-                            Button("Remove " + direction(from: i, to: next) + (session.nextMazeRemovalPenaltySeconds > 0 ? " +\(session.nextMazeRemovalPenaltySeconds)s" : "")) { onAction(.mazeRemove(edge), 0) }
+                            Button("Remove " + direction(from: i, to: next) + (session.nextMazeRemovalPenaltySeconds > 0 ? " +\(session.nextMazeRemovalPenaltySeconds)s" : "")) { namedAction(.mazeRemove(edge)) }
                         } else {
-                            Button("Draw " + direction(from: i, to: next)) { onAction(.mazeDraw(cells: [i, next]), 0) }
+                            Button("Draw " + direction(from: i, to: next)) { namedAction(.mazeDraw(cells: [i, next])) }
                         }
                     }
                 }

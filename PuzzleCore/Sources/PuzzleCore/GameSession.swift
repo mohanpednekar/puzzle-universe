@@ -79,14 +79,63 @@ public struct GameSession: Codable, Hashable, Sendable {
     }
     public var nextMazeRemovalPenaltySeconds: Int { mazeRemovals * undoMultiplier }
 
-    /// Validate literal topology at persistence and network boundaries.
+    /// Validate literal topology and the complete reversible history before a board
+    /// can be replayed, including loaded/cross-device data. A legacy prefix may
+    /// precede explicit edges, but can never share their group or reappear later.
     public var hasValidMazeState: Bool {
-        guard puzzle.kind == .maze else { return drawnMazeEdges == nil && mazeRemovalCount == nil }
-        guard mazeEdges.allSatisfy({ MazePath.isOpen($0, in: puzzle) }),
-              history.allSatisfy({ $0.mazeEdge.map { MazePath.isOpen($0, in: puzzle) && $0.mazeWasDrawn != nil } ?? ($0.mazeWasDrawn == nil) }) else { return false }
-        guard drawnMazeEdges != nil else { return true }
-        return drawnMazeEdges?.count == mazeEdges.count && entries == mazeEntries(for: mazeEdges)
-            && completed == (!mazeEdges.isEmpty && mazeEdges == MazePath.edges(in: MazePath.solution(in: puzzle)))
+        guard puzzle.kind == .maze else {
+            return drawnMazeEdges == nil && mazeRemovalCount == nil && pendingMazeEdges == nil
+        }
+        guard (2...100).contains(puzzle.size), entries.count == puzzle.cellCount,
+              puzzle.givens.count == puzzle.cellCount, notes.count == puzzle.cellCount,
+              history.count <= 100_000, (0...1_000_000).contains(nextGroup),
+              mazeRemovalCount.map({ (0...1_000_000).contains($0) }) ?? true,
+              mazeEdges.allSatisfy({ MazePath.isOpen($0, in: puzzle) }) else { return false }
+        let groups = history.map(\.group)
+        guard groups.allSatisfy({ $0 > 0 && $0 <= nextGroup }),
+              zip(groups, groups.dropFirst()).allSatisfy({ $0.0 <= $0.1 }) else { return false }
+        guard let drawn = drawnMazeEdges else {
+            return history.allSatisfy { $0.mazeEdge == nil && $0.mazeWasDrawn == nil }
+                && pendingMazeEdges == nil
+        }
+        guard mazeRemovalCount != nil, drawn.count == mazeEdges.count,
+              entries == mazeEntries(for: mazeEdges),
+              completed == (!mazeEdges.isEmpty && mazeEdges == MazePath.edges(in: MazePath.solution(in: puzzle))) else { return false }
+
+        var position = mazeEdges
+        var index = history.count
+        var sawLegacy = false
+        while index > 0 {
+            let group = history[index - 1].group
+            let end = index
+            while index > 0, history[index - 1].group == group { index -= 1 }
+            let moves = history[index..<end]
+            guard let first = moves.first else { return false }
+            if first.mazeEdge == nil {
+                guard moves.allSatisfy({ $0.mazeEdge == nil && $0.mazeWasDrawn == nil }) else { return false }
+                sawLegacy = true
+                continue
+            }
+            guard !sawLegacy, let wasDrawn = first.mazeWasDrawn else { return false }
+            var groupEdges = Set<MazeEdge>()
+            for move in moves {
+                guard let edge = move.mazeEdge, move.mazeWasDrawn == wasDrawn,
+                      MazePath.isOpen(edge, in: puzzle), groupEdges.insert(edge).inserted,
+                      move.cell == (isGiven(edge.from) ? edge.to : edge.from),
+                      move.oldNotes.isEmpty, position.contains(edge) != wasDrawn else { return false }
+                if wasDrawn { position.insert(edge) } else { position.remove(edge) }
+            }
+        }
+        guard sawLegacy || position.isEmpty else { return false }
+        if let pending = pendingMazeEdges {
+            guard Set(pending).count == pending.count, Set(pending).isSubset(of: mazeEdges) else { return false }
+            if !pending.isEmpty {
+                guard let last = history.last, last.mazeWasDrawn == false,
+                      Set(history.reversed().prefix(while: { $0.group == last.group }).compactMap(\.mazeEdge)) == Set(pending)
+                else { return false }
+            }
+        }
+        return true
     }
 
     private func sortedMazeEdges(_ edges: Set<MazeEdge>) -> [MazeEdge] {
@@ -125,7 +174,10 @@ public struct GameSession: Codable, Hashable, Sendable {
     }
 
     private mutating func editMaze(adding: Set<MazeEdge>, removing: Set<MazeEdge>) -> Bool {
-        guard !completed, !adding.isEmpty || !removing.isEmpty else { return false }
+        guard !completed, hasValidMazeState, nextGroup < 1_000_000,
+              history.count <= 100_000 - adding.count - removing.count,
+              mazeRemovals <= 1_000_000 - removing.count,
+              !adding.isEmpty || !removing.isEmpty else { return false }
         prepareMazeEdit()
         var edges = mazeEdges
         nextGroup += 1
@@ -154,8 +206,9 @@ public struct GameSession: Codable, Hashable, Sendable {
     }
 
     private mutating func undoMaze() -> Int? {
-        guard canUndo, drawnMazeEdges != nil, let group = history.last?.group else { return nil }
+        guard canUndo, hasValidMazeState, drawnMazeEdges != nil, let group = history.last?.group else { return nil }
         let removed = mazeUndoRemovals
+        guard mazeRemovals <= 1_000_000 - removed else { return nil }
         var edges = mazeEdges
         var cell: Int?
         while let move = history.last, move.group == group {
@@ -207,7 +260,7 @@ public struct GameSession: Codable, Hashable, Sendable {
     /// Rule groups (see `Rules.groups(of:)`) that are currently complete and valid.
     public var completedGroups: Set<Int> { Rules.completedGroups(in: puzzle, entries: entries) }
 
-    public var canUndo: Bool { !history.isEmpty && !completed && (puzzle.kind != .maze || history.last?.mazeEdge != nil) }
+    public var canUndo: Bool { !history.isEmpty && !completed && (puzzle.kind != .maze || (history.last?.mazeEdge != nil && hasValidMazeState)) }
 
     // Defensive bound for corrupt saves, well beyond real play.
     public var undoCount: Int { min(1_000_000, max(0, manualUndoCount ?? 0)) }
@@ -226,8 +279,10 @@ public struct GameSession: Codable, Hashable, Sendable {
     /// What the next Undo adds: nothing for the latest entry or move, or a note.
     public var nextUndoPenaltySeconds: Int {
         if puzzle.kind == .maze {
-            let n = mazeUndoRemovals
-            return (n * mazeRemovals + n * (n - 1) / 2) * undoMultiplier
+            let n = Int64(mazeUndoRemovals), previous = Int64(mazeRemovals)
+            guard previous + n <= 1_000_000 else { return 0 }
+            let seconds = (n * previous + n * (n - 1) / 2) * Int64(undoMultiplier)
+            return Int(clamping: seconds)
         }
         return undoTakesBackEarlier ? takeBackSeconds : 0
     }
@@ -496,7 +551,7 @@ public struct GameSession: Codable, Hashable, Sendable {
     /// taking that out is the player's choice (`takeBackMistakes`). League games have no Check.
     @discardableResult
     public mutating func check() -> CheckFinding? {
-        guard leagueAttempt == nil, !completed else { return nil }
+        guard leagueAttempt == nil, !completed, puzzle.kind != .maze || hasValidMazeState else { return nil }
         settlePending()
         checksCount = checksUsed + 1
         checkOpen = true
@@ -512,14 +567,16 @@ public struct GameSession: Codable, Hashable, Sendable {
         var trial = self
         let count = trial.removeMistakes()
         guard count > 0 else { return nil }
-        return CheckFinding(count: count, seconds: Int(trial.undoPenaltySeconds - undoPenaltySeconds))
+        let seconds = max(0, trial.undoPenaltySeconds - undoPenaltySeconds)
+        if puzzle.kind == .maze { return CheckFinding(count: count, seconds: seconds >= Double(Int.max) ? Int.max : Int(seconds)) }
+        return CheckFinding(count: count, seconds: Int(seconds))
     }
 
     /// Takes out what a Check found, adding the time that doing it by hand would add.
     /// Returns the wrong entries removed, or for move-based kinds the moves taken back.
     @discardableResult
     public mutating func takeBackMistakes() -> Int {
-        guard checkOpen == true else { return 0 }
+        guard checkOpen == true, puzzle.kind != .maze || hasValidMazeState else { return 0 }
         checkOpen = nil
         return removeMistakes()
     }
