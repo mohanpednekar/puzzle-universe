@@ -637,6 +637,21 @@ final class ShoulderLayoutTests: XCTestCase {
 }
 
 
+final class NativeNavigationTests: XCTestCase {
+    func testNativeTabOrderKeepsRouteIDsAndTrailingLeague() {
+        XCTAssertEqual(AppTab.nativeOrder.map(\.rawValue), ["worlds", "expedition", "today", "profile", "league"])
+        XCTAssertEqual(Set(AppTab.nativeOrder), Set(AppTab.allCases))
+        XCTAssertFalse(NativeResumeAccessory.supported(navigation: .leading, typeSize: .large))
+        XCTAssertFalse(NativeResumeAccessory.supported(navigation: .trailing, typeSize: .large))
+        XCTAssertFalse(NativeResumeAccessory.supported(navigation: .bottom, typeSize: .accessibility3))
+        if #available(iOS 26.1, *) {
+            XCTAssertTrue(NativeResumeAccessory.supported(navigation: .bottom, typeSize: .large))
+        } else {
+            XCTAssertFalse(NativeResumeAccessory.supported(navigation: .bottom, typeSize: .large))
+        }
+    }
+}
+
 final class PhotonReadoutTests: XCTestCase {
     func testPhotonReadoutUsesGameClockAndPreservesOverCapacity() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)

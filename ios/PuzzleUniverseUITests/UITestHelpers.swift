@@ -21,8 +21,16 @@ extension XCUIApplication {
         return app
     }
 
-    /// A tab's button in the app's own tab bar, by its title ("Atlas").
-    func tabButton(_ name: String) -> XCUIElement { buttons["tab-\(name == "Atlas" ? "worlds" : name.lowercased())"] }
+    /// Stable route identifiers on the native TabContent and wide rail. Older
+    /// system versions can expose only the native title, never a hidden control.
+    func tabButton(_ name: String) -> XCUIElement {
+        let id = "tab-\(name == "Atlas" ? "worlds" : name.lowercased())"
+        let identified = buttons[id]
+        if identified.exists { return identified }
+        let titles = name == "Expedition" ? ["Inception", "Probe", "Expedition", "Traverse", "Voyage", "Odyssey"] : [name]
+        let native = tabBars.buttons.matching(NSPredicate(format: "label IN %@", titles)).firstMatch
+        return native.exists ? native : identified
+    }
 
     /// Where the tab bar starts, or nil while it's hidden. Today rises above this, so measure a
     /// tab beside it.
@@ -34,7 +42,8 @@ extension XCUIApplication {
 
     private var tabBarTop: CGFloat? {
         let side = tabButton("Atlas")
-        return side.exists && !hasVerticalTabRail ? side.frame.minY : nil
+        // iPad compact windows can place the real native bar at the top.
+        return side.exists && !hasVerticalTabRail && side.frame.midY > windows.firstMatch.frame.midY ? side.frame.minY : nil
     }
 
     /// Where a page's own content must end: at the tab bar, or at Today's Continue bar when that

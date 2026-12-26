@@ -1,12 +1,15 @@
 import PuzzleCore
 import SwiftUI
 
-/// The five places in Logiverse, in the order they sit in the tab bar, with Today in the middle.
+/// The five stable route IDs in Logiverse. Native navigation and the rail share one visual order.
 /// Each tab is short enough to take in at a glance on any iPhone; deeper content (a pack's levels,
 /// the archive, a planet's records, settings) opens on demand.
 enum AppTab: String, CaseIterable, Hashable {
     // Keep the existing route/identifier for saved navigation and deep links.
     case worlds, expedition, today, league, profile
+
+    /// Four main destinations followed by League, in either orientation.
+    static let nativeOrder: [AppTab] = [.worlds, .expedition, .today, .profile, .league]
 
     var title: String {
         switch self {
@@ -41,7 +44,9 @@ enum AppTab: String, CaseIterable, Hashable {
     }
 }
 
-/// The tab bar, drawn as the console of a spaceship: four tabs with their own art (`TabArt`) around
+/// The wide-device rail preserves the console's original art and hierarchy. The compact native
+/// TabView no longer draws this bottom console. Original artwork and the legacy shape remain here.
+/// The console used four tabs with their own art (`TabArt`) around
 /// Today, a large body (`LevelBody`) in a dome that rises out of the middle of the console. The
 /// chosen tab's emblem lifts off a lit landing pad, and the others wait dimmed. The system bar can't draw one tab larger than the rest, so this is our own;
 /// it keeps what the system bar gives for free: the tab bar and selected traits for VoiceOver, the
@@ -72,7 +77,7 @@ struct CosmicTabBar: View {
     var body: some View {
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 0))
         layout {
-            ForEach(AppTab.allCases, id: \.self) { tab in
+            ForEach(AppTab.nativeOrder, id: \.self) { tab in
                 Button { choose(tab) } label: { label(tab) }
                     .buttonStyle(PressableStyle())
                     .accessibilityLabel(title(for: tab))
@@ -232,21 +237,27 @@ private struct TodayBody: View {
     }
 }
 
-private struct ClearTabBar: ViewModifier {
-    @Environment(\.adaptiveNavigation) private var navigation
+/// Keep the old call sites while the native tab bar and wide rail reserve their own safe areas.
+/// No phantom compact console inset remains.
+extension View {
+    func clearsTabBar() -> some View { self }
+}
 
-    func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            // A side rail already reserves its own space at the root.
-            if !navigation.isSide {
-                Color.clear.frame(height: CosmicTabBar.height).accessibilityHidden(true)
-            }
-        }
+enum NativeResumeAccessory {
+    static func supported(navigation: AdaptiveNavigation, typeSize: DynamicTypeSize) -> Bool {
+        guard !navigation.isSide, !typeSize.isAccessibilitySize else { return false }
+        if #available(iOS 26.1, *) { return true }
+        return false
     }
 }
 
-extension View {
-    /// The compact console floats over the content; a wide rail reserves space
-    /// at the root. Games don't need either inset.
-    func clearsTabBar() -> some View { modifier(ClearTabBar()) }
+private struct NativeResumeAccessoryKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var usesNativeResumeAccessory: Bool {
+        get { self[NativeResumeAccessoryKey.self] }
+        set { self[NativeResumeAccessoryKey.self] = newValue }
+    }
 }

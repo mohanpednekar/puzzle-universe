@@ -12,15 +12,29 @@ struct TodayView: View {
     @Environment(Purchases.self) private var purchases
     @Environment(\.playGame) private var play
     @Environment(\.shoulderHUD) private var shoulderHUD
+    @Environment(\.usesNativeResumeAccessory) private var usesNativeResumeAccessory
 
     var body: some View {
         let summary = store.streak(today: today)
         let streak = summary.current
-        TabScreen(bar: store.gameToContinue.map { last in
-            ContinueBar(session: last) { play(.resume(last.puzzle.id)) } hide: {
-                if let authority { Task { _ = await authority.perform(.hideContinue(id: last.puzzle.id), in: store) } }
-                else { store.hideFromContinue(id: last.puzzle.id) }
+        TabScreen(bar: (usesNativeResumeAccessory ? nil : store.gameToContinue).map { last in
+            let generation = store.saveGeneration
+            return ContinueBar(session: last) {
+                guard generation == store.saveGeneration,
+                      store.gameToContinue?.puzzle.id == last.puzzle.id else { return }
+                play(.resume(last.puzzle.id))
+            } hide: {
+                guard generation == store.saveGeneration,
+                      store.gameToContinue?.puzzle.id == last.puzzle.id else { return }
+                if let authority {
+                    Task {
+                        guard generation == store.saveGeneration,
+                              store.gameToContinue?.puzzle.id == last.puzzle.id else { return }
+                        _ = await authority.perform(.hideContinue(id: last.puzzle.id), in: store)
+                    }
+                } else { store.hideFromContinue(id: last.puzzle.id) }
             }
+            .id(last.puzzle.id)
         }) {
             TabHeader(title: "Logiverse", subtitle: today.date().formatted(date: .abbreviated, time: .omitted)) {
                 NavigationLink {
@@ -120,8 +134,9 @@ private struct RepairCard: View {
 
 /// The game to go back to, in one short row. A swipe to either side or the close button puts it
 /// away; the game itself stays saved (`ProgressStore.hideFromContinue`).
-private struct ContinueBar: View {
+struct ContinueBar: View {
     let session: GameSession
+    var native = false
     let resume: () -> Void
     let hide: () -> Void
     /// How far a finger has pulled it aside.
@@ -159,11 +174,16 @@ private struct ContinueBar: View {
             .accessibilityIdentifier("today-continue-hide")
         }
         .fixedSize(horizontal: false, vertical: true)
-        // Puzzles scroll behind it, so it's more solid than a card on the page.
-        .background(color.opacity(0.14), in: shape)
-        .background(Theme.space.opacity(0.75), in: shape)
-        .background(.ultraThinMaterial, in: shape)
-        .overlay(shape.strokeBorder(Theme.panelStroke))
+        // The native accessory supplies its own glass. Only the older/wide
+        // Today inset needs the former card surface.
+        .background {
+            if !native {
+                shape.fill(.ultraThinMaterial)
+                    .overlay(shape.fill(Theme.space.opacity(0.75)))
+                    .overlay(shape.fill(color.opacity(0.14)))
+                    .overlay(shape.strokeBorder(Theme.panelStroke))
+            }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .offset(x: pull)
         .opacity(width > 0 ? 1 - min(abs(pull) / width, 1) * 0.8 : 1)
@@ -175,8 +195,8 @@ private struct ContinueBar: View {
     }
 
     private var row: some View {
-        HStack(spacing: 12) {
-            PlanetDot(kind: session.puzzle.kind, size: 34)
+        HStack(spacing: native ? 8 : 12) {
+            PlanetDot(kind: session.puzzle.kind, size: native ? 28 : 34)
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.isTimed ? "Continue · \(session.effectiveElapsed.clockString)" : "Continue")
                     .font(.caption2.weight(.semibold).monospacedDigit())
@@ -191,9 +211,9 @@ private struct ContinueBar: View {
             Image(systemName: "play.fill")
                 .foregroundStyle(session.puzzle.kind.color)
         }
-        .padding(.leading, 14)
+        .padding(.leading, native ? 10 : 14)
         .padding(.trailing, 6)
-        .padding(.vertical, 8)
+        .padding(.vertical, native ? 4 : 8)
         .contentShape(Rectangle())
     }
 
@@ -206,11 +226,18 @@ private struct ContinueBar: View {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { pull = 0 }
                     return
                 }
-                // Reduce Motion: it fades where it is instead of flying off.
-                withAnimation(.easeOut(duration: 0.18)) {
-                    if reduceMotion { hide() } else { pull = (reach < 0 ? -1 : 1) * (width + 40) }
-                } completion: {
-                    if !reduceMotion { hide() }
+                // Never leave an inaccessible empty accessory if dismissal is
+                // rejected (for example while reconnecting) or the save changes.
+                if reduceMotion {
+                    pull = 0
+                    hide()
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        pull = (reach < 0 ? -1 : 1) * (width + 40)
+                    } completion: {
+                        hide()
+                        pull = 0
+                    }
                 }
             }
     }

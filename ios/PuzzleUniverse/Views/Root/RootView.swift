@@ -199,19 +199,19 @@ private struct CanonicalDevGate: ViewModifier {
     }
 }
 
-/// The five tabs with the tab bar over them. The system tab view keeps each tab's place while the
-/// player looks at another; its own bar stays hidden in favour of `CosmicTabBar`.
+/// The system preserves the five tab stacks. Wide layouts retain the existing side rail;
+/// compact layouts use the native tab bar and, where supported, its real resume accessory.
 private struct AppTabs: View {
     @Binding var tab: AppTab
     let today: DayKey
     @Environment(CanonicalSoloAuthority.self) private var authority: CanonicalSoloAuthority?
     @Environment(ProgressStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     /// The game open in each tab, if any. The bar hides while the tab on show has one.
     @State private var games: [AppTab: [GameRoute]] = [:]
     /// Bumped when the current tab is tapped again, which takes it back to its first page.
     @State private var visits: [AppTab: Int] = [:]
+    @State private var accessoryResume: AccessoryResumeRequest?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private func navigation(in viewport: CGSize) -> AdaptiveNavigation {
@@ -231,33 +231,16 @@ private struct AppTabs: View {
     private func tabContent(navigation: AdaptiveNavigation) -> some View {
         let isPlaying = !games[tab, default: []].isEmpty
         let musicRoute = games[tab]?.last
-        return TabView(selection: $tab) {
-            ForEach(AppTab.allCases, id: \.self) { place in
-                ZStack {
-                    GameStack(path: path(in: place)) { screen(place) }
-                        .id(visits[place, default: 0])
-                }
-                .toolbar(.hidden, for: .tabBar)
-                .environment(\.shoulderTabActive, place == tab)
-                .tag(place)
-            }
-        }
+        let hasNativeAccessory = NativeResumeAccessory.supported(navigation: navigation, typeSize: typeSize)
+        return withNativeAccessory(tabs(navigation: navigation, isPlaying: isPlaying),
+                                   enabled: hasNativeAccessory && !isPlaying && store.gameToContinue != nil && (authority?.mayMutate ?? true))
         .environment(\.adaptiveNavigation, navigation)
+        .environment(\.usesNativeResumeAccessory, hasNativeAccessory)
         .safeAreaInset(edge: navigation.edge, spacing: 0) {
             if navigation.isSide && !isPlaying {
                 CosmicTabBar(selection: tab, level: store.currentDailyTier(today),
                              leagueNews: store.league.unseenResult != nil, vertical: true, journeyChapter: store.journeyChapter) { choose($0) }
             }
-        }
-        .overlay(alignment: .bottom) {
-            ZStack(alignment: .bottom) {
-                if !navigation.isSide && !isPlaying {
-                    CosmicTabBar(selection: tab, level: store.currentDailyTier(today),
-                                 leagueNews: store.league.unseenResult != nil, journeyChapter: store.journeyChapter) { choose($0) }
-                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.easeOut(duration: 0.2), value: isPlaying)
         }
         .overlay(alignment: .top) {
             if let authority, !isPlaying {
@@ -301,6 +284,85 @@ private struct AppTabs: View {
         }
     }
 
+    private var selection: Binding<AppTab> {
+        Binding(get: { tab }, set: { place in
+            // Ignore repeated/programmatic writes of the selected value. The
+            // native tab owns reselection; only explicit rail taps reset visits.
+            guard place != tab, games[tab, default: []].isEmpty else { return }
+            choose(place)
+        })
+    }
+    private func title(for place: AppTab) -> String { place == .expedition ? store.journeyChapter.title : place.title }
+    private func news(for place: AppTab) -> Int { place == .league && store.league.unseenResult != nil ? 1 : 0 }
+
+    private func request(in place: AppTab) -> Binding<AccessoryResumeRequest?> {
+        Binding(get: { accessoryResume?.tab == place ? accessoryResume : nil }, set: { value in
+            if accessoryResume?.tab == place { accessoryResume = value }
+        })
+    }
+
+    private func tabPage(_ place: AppTab, hidesBar: Bool) -> some View {
+        GameStack(path: path(in: place), accessoryResume: request(in: place)) { screen(place) }
+            .id(visits[place, default: 0])
+            .toolbar(hidesBar ? .hidden : .visible, for: .tabBar)
+            .environment(\.shoulderTabActive, place == tab)
+    }
+
+    @ViewBuilder private func tabs(navigation: AdaptiveNavigation, isPlaying: Bool) -> some View {
+        let hidesBar = navigation.isSide || isPlaying
+        if #available(iOS 18.0, *) {
+            TabView(selection: selection) {
+                ForEach(AppTab.nativeOrder, id: \.self) { place in
+                    Tab(value: place) { tabPage(place, hidesBar: hidesBar) } label: {
+                        Label(title(for: place), systemImage: place.largeViewerSymbol)
+                    }
+                    .badge(news(for: place))
+                    .accessibilityIdentifier("tab-\(place.rawValue)")
+                }
+            }
+            .tabViewStyle(.tabBarOnly)
+        } else {
+            TabView(selection: selection) {
+                ForEach(AppTab.nativeOrder, id: \.self) { place in
+                    tabPage(place, hidesBar: hidesBar)
+                        .tabItem { Label(title(for: place), systemImage: place.largeViewerSymbol).accessibilityIdentifier("tab-\(place.rawValue)") }
+                        .badge(news(for: place))
+                        .tag(place)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func withNativeAccessory<T: View>(_ tabs: T, enabled: Bool) -> some View {
+        if #available(iOS 26.1, *) {
+            tabs.tabBarMinimizeBehavior(.never)
+                .tabViewBottomAccessory(isEnabled: enabled) {
+                    if let session = store.gameToContinue {
+                        let generation = store.saveGeneration
+                        ContinueBar(session: session, native: true, resume: {
+                            guard generation == store.saveGeneration,
+                                  store.gameToContinue?.puzzle.id == session.puzzle.id,
+                                  games[tab, default: []].isEmpty else { return }
+                            accessoryResume = AccessoryResumeRequest(tab: tab, puzzleID: session.puzzle.id, generation: generation)
+                        }, hide: {
+                            guard generation == store.saveGeneration,
+                                  store.gameToContinue?.puzzle.id == session.puzzle.id else { return }
+                            if let authority {
+                                Task {
+                                    guard generation == store.saveGeneration,
+                                          store.gameToContinue?.puzzle.id == session.puzzle.id else { return }
+                                    _ = await authority.perform(.hideContinue(id: session.puzzle.id), in: store)
+                                }
+                            } else { store.hideFromContinue(id: session.puzzle.id) }
+                        })
+                        .id(session.puzzle.id)
+                    }
+                }
+        } else if #available(iOS 26.0, *) {
+            tabs.tabBarMinimizeBehavior(.never)
+        } else { tabs }
+    }
+
     @ViewBuilder
     private func screen(_ place: AppTab) -> some View {
         switch place {
@@ -318,6 +380,7 @@ private struct AppTabs: View {
 
     /// Switching tabs, and going back to a tab's first page, is navigation: no haptic.
     private func choose(_ place: AppTab) {
+        accessoryResume = nil
         if place == tab {
             visits[place, default: 0] += 1
         } else {
@@ -345,6 +408,14 @@ extension EnvironmentValues {
     }
 }
 
+/// A one-shot accessory request is fenced to the selected tab and current save.
+struct AccessoryResumeRequest: Equatable {
+    let tab: AppTab
+    let puzzleID: String
+    let generation: Int
+    let id = UUID()
+}
+
 /// A tab's navigation stack. Games push full screen over it, and the tab bar hides so the
 /// board has the whole screen.
 struct GameStack<Content: View>: View {
@@ -353,6 +424,8 @@ struct GameStack<Content: View>: View {
     @Environment(Purchases.self) private var purchases
     /// The game open over the tab's pages, if any.
     @Binding var path: [GameRoute]
+    @Binding private var accessoryResume: AccessoryResumeRequest?
+    @Environment(\.shoulderTabActive) private var activeTab
     /// A route the player can't open yet, and what would open it.
     @State private var locked: LockedRoute?
     @State private var paymentRoute: LockedRoute?
@@ -360,8 +433,9 @@ struct GameStack<Content: View>: View {
     @State private var routeOwners: [GameRoute: UUID] = [:]
     private let content: Content
 
-    init(path: Binding<[GameRoute]>, @ViewBuilder content: () -> Content) {
+    init(path: Binding<[GameRoute]>, accessoryResume: Binding<AccessoryResumeRequest?> = .constant(nil), @ViewBuilder content: () -> Content) {
         _path = path
+        _accessoryResume = accessoryResume
         self.content = content()
     }
 
@@ -396,6 +470,14 @@ struct GameStack<Content: View>: View {
             guard authority == nil else { return }
             if open(route) { Haptics.shared.play(.confirm, soundTheme: route.soundTheme(in: store)) }
         }))
+        .onChange(of: accessoryResume, initial: true) { _, request in
+            guard let request else { return }
+            accessoryResume = nil
+            guard activeTab, request.generation == store.saveGeneration, path.isEmpty,
+                  store.gameToContinue?.puzzle.id == request.puzzleID else { return }
+            let route = GameRoute.resume(request.puzzleID)
+            if open(route), authority == nil { Haptics.shared.play(.confirm, soundTheme: route.soundTheme(in: store)) }
+        }
         .onChange(of: path) { _, routes in
             pendingAttempts = pendingAttempts.filter { routes.contains($0.key) }
             routeOwners = routeOwners.filter { routes.contains($0.key) }
@@ -582,8 +664,8 @@ struct TabScreen<Bar: View, Content: View>: View {
                 content
             }
             .padding(.horizontal, 20)
-            // The last row scrolls clear of Today, which rises out of the tab bar, or of the bar.
-            .padding(.bottom, navigation.isSide ? 12 : (bar == nil ? CosmicTabBar.rise + 4 : 8))
+            // The native bar owns its safe area; the wide rail is reserved at the root.
+            .padding(.bottom, bar == nil ? 12 : 8)
             .frame(maxWidth: navigation.isSide && title == nil ? .infinity : 720)
             .frame(maxWidth: .infinity)
         }
@@ -633,7 +715,7 @@ private struct DockedBar<Bar: View>: View {
         bar
             .padding(.horizontal, 20)
             .padding(.top, 8)
-            .padding(.bottom, navigation.isSide ? 8 : CosmicTabBar.rise + 6)
+            .padding(.bottom, 8)
             .frame(maxWidth: navigation.isSide ? 520 : 720)
             .frame(maxWidth: .infinity, alignment: navigation.isSide ? .trailing : .center)
             .background {
@@ -661,12 +743,11 @@ extension EnvironmentValues {
 
 private struct PageRoomReader: ViewModifier {
     @State private var room: CGFloat = 0
-    @Environment(\.adaptiveNavigation) private var navigation
 
     func body(content: Content) -> some View {
         content
             .environment(\.pageRoom, room)
-            .onGeometryChange(for: CGFloat.self) { max($0.size.height - (navigation.isSide ? 0 : CosmicTabBar.height), 0) } action: { room = $0 }
+            .onGeometryChange(for: CGFloat.self) { max($0.size.height, 0) } action: { room = $0 }
     }
 }
 

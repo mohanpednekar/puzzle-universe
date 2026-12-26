@@ -111,8 +111,8 @@ struct ExpeditionView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !navigation.isSide, let selected {
                 panel(for: selected)
-                    // Today rises out of the tab bar just below.
-                    .padding(.bottom, CosmicTabBar.rise - 4)
+                    // The native bar already reserves the safe area below.
+                    .padding(.bottom, 8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

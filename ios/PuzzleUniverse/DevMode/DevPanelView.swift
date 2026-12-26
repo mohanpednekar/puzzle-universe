@@ -486,6 +486,7 @@ private struct DevBenchPlacement: ViewModifier {
     enum Mode { case closed, minimized, expanded }
     let tab: AppTab
     @Environment(DevModeController.self) private var dev
+    @Environment(ProgressStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var mode: Mode = .closed
 
@@ -498,6 +499,10 @@ private struct DevBenchPlacement: ViewModifier {
             let panelHeight = max(140, min(320, geometry.size.height * (typeSize.isAccessibilitySize ? 0.55 : 0.46)))
             let expandedWidth = wideViewport ? min(330, geometry.size.width * 0.36) : geometry.size.width
             let panelWidth = wide ? expandedWidth : geometry.size.width
+            let sideRail = AdaptiveDisplayLayout.usesSideBySide(width: Double(geometry.size.width), height: Double(geometry.size.height),
+                                                               accessibility: typeSize.isAccessibilitySize)
+            let nativeResume = NativeResumeAccessory.supported(navigation: sideRail ? .leading : .bottom, typeSize: typeSize)
+                && store.gameToContinue != nil && !dev.gameOnScreen
             layout {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -505,7 +510,7 @@ private struct DevBenchPlacement: ViewModifier {
                         if mode == .closed {
                             DevButton { mode = .expanded }
                                 .padding(.leading, 12)
-                                .padding(.bottom, dev.gameOnScreen ? 2 : CosmicTabBar.height + 8)
+                                .padding(.bottom, dev.gameOnScreen ? 2 : CosmicTabBar.height + 8 + (nativeResume ? 56 : 0))
                                 .ignoresSafeArea(.container, edges: dev.gameOnScreen ? Edge.Set.bottom : Edge.Set())
                         }
                     }
