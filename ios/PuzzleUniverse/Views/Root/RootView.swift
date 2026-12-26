@@ -338,15 +338,24 @@ private struct AppTabs: View {
             tabs.tabBarMinimizeBehavior(.never)
                 .tabViewBottomAccessory(isEnabled: enabled) {
                     if let session = store.gameToContinue {
+                        let generation = store.saveGeneration
                         ContinueBar(session: session, native: true, resume: {
-                            guard store.gameToContinue?.puzzle.id == session.puzzle.id,
+                            guard generation == store.saveGeneration,
+                                  store.gameToContinue?.puzzle.id == session.puzzle.id,
                                   games[tab, default: []].isEmpty else { return }
-                            accessoryResume = AccessoryResumeRequest(tab: tab, puzzleID: session.puzzle.id, generation: store.saveGeneration)
+                            accessoryResume = AccessoryResumeRequest(tab: tab, puzzleID: session.puzzle.id, generation: generation)
                         }, hide: {
-                            guard store.gameToContinue?.puzzle.id == session.puzzle.id else { return }
-                            if let authority { Task { _ = await authority.perform(.hideContinue(id: session.puzzle.id), in: store) } }
-                            else { store.hideFromContinue(id: session.puzzle.id) }
+                            guard generation == store.saveGeneration,
+                                  store.gameToContinue?.puzzle.id == session.puzzle.id else { return }
+                            if let authority {
+                                Task {
+                                    guard generation == store.saveGeneration,
+                                          store.gameToContinue?.puzzle.id == session.puzzle.id else { return }
+                                    _ = await authority.perform(.hideContinue(id: session.puzzle.id), in: store)
+                                }
+                            } else { store.hideFromContinue(id: session.puzzle.id) }
                         })
+                        .id(session.puzzle.id)
                     }
                 }
         } else if #available(iOS 26.0, *) {

@@ -18,10 +18,23 @@ struct TodayView: View {
         let summary = store.streak(today: today)
         let streak = summary.current
         TabScreen(bar: (usesNativeResumeAccessory ? nil : store.gameToContinue).map { last in
-            ContinueBar(session: last) { play(.resume(last.puzzle.id)) } hide: {
-                if let authority { Task { _ = await authority.perform(.hideContinue(id: last.puzzle.id), in: store) } }
-                else { store.hideFromContinue(id: last.puzzle.id) }
+            let generation = store.saveGeneration
+            return ContinueBar(session: last) {
+                guard generation == store.saveGeneration,
+                      store.gameToContinue?.puzzle.id == last.puzzle.id else { return }
+                play(.resume(last.puzzle.id))
+            } hide: {
+                guard generation == store.saveGeneration,
+                      store.gameToContinue?.puzzle.id == last.puzzle.id else { return }
+                if let authority {
+                    Task {
+                        guard generation == store.saveGeneration,
+                              store.gameToContinue?.puzzle.id == last.puzzle.id else { return }
+                        _ = await authority.perform(.hideContinue(id: last.puzzle.id), in: store)
+                    }
+                } else { store.hideFromContinue(id: last.puzzle.id) }
             }
+            .id(last.puzzle.id)
         }) {
             TabHeader(title: "Logiverse", subtitle: today.date().formatted(date: .abbreviated, time: .omitted)) {
                 NavigationLink {
@@ -213,11 +226,18 @@ struct ContinueBar: View {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { pull = 0 }
                     return
                 }
-                // Reduce Motion: it fades where it is instead of flying off.
-                withAnimation(.easeOut(duration: 0.18)) {
-                    if reduceMotion { hide() } else { pull = (reach < 0 ? -1 : 1) * (width + 40) }
-                } completion: {
-                    if !reduceMotion { hide() }
+                // Never leave an inaccessible empty accessory if dismissal is
+                // rejected (for example while reconnecting) or the save changes.
+                if reduceMotion {
+                    pull = 0
+                    hide()
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        pull = (reach < 0 ? -1 : 1) * (width + 40)
+                    } completion: {
+                        hide()
+                        pull = 0
+                    }
                 }
             }
     }
