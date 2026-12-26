@@ -51,7 +51,16 @@ export function renderBoard(grid,m,{selected,hintCells,blocked,onCell}){
     if(regions)boundary(b,m,i,regions)
     if(k==='maze'){
       for(const [side,bit] of [['Top',1],['Right',2],['Bottom',4],['Left',8]])b.style['border'+side]=(m.layout[i]&bit)?'1px solid transparent':'2px solid #c0cce8'
-      value=v===1?'•':'';if(v===1)b.classList.add('path')
+      value=given?(i%n===0?'→':'⚑'):''
+      const links=m.mazeEdges.filter(e=>e.from===i||e.to===i)
+      for(const edge of links){
+        const other=edge.from===i?edge.to:edge.from,delta=other-i
+        const side=delta===1?'east':delta===-1?'west':delta===n?'south':'north'
+        const line=el('span','maze-link '+side);line.dataset.mazeEdge=edge.from+'-'+edge.to;line.setAttribute('aria-hidden','true');b.append(line)
+      }
+      const directions=links.map(e=>{const d=(e.from===i?e.to:e.from)-i;return d===1?'east':d===-1?'west':d===n?'south':'north'})
+      label+=directions.length?', drawn '+directions.join(', '):', no drawn edges'
+      b.setAttribute('aria-keyshortcuts','Shift+ArrowUp Shift+ArrowRight Shift+ArrowDown Shift+ArrowLeft Alt+ArrowUp Alt+ArrowRight Alt+ArrowDown Alt+ArrowLeft')
     }
     if(k==='slidingTiles'){value=v===0?'':v;label=(v===0?'Blank':'Tile '+v)+', row '+(Math.floor(i/n)+1)+', column '+(i%n+1);if(v===0)b.classList.add('sliding-blank')}
     if(k==='takuzu')value=v==null?'':v===1?'●':'○'
@@ -112,7 +121,7 @@ export function renderBoard(grid,m,{selected,hintCells,blocked,onCell}){
     const legal=m.legalMoves.some(move=>move.from===i || move.from===selected&&move.to===i) || (k==='pegSolitaire'&&selected==null&&m.legalMoves.filter(move=>move.to===i).length===1)
     if(m.moveBased&&legal)b.classList.add('legal')
     if(m.moveBased&&selected!=null&&m.legalMoves.some(move=>move.from===selected&&move.to===i))b.classList.add('destination')
-    b.disabled=blocked||(m.moveBased? !legal&&selected!==i:given)
+    b.disabled=blocked||(m.moveBased? !legal&&selected!==i:given&&k!=='maze')
     b.setAttribute('aria-label',label)
     b.onclick=()=>onCell(i)
     grid.append(b)

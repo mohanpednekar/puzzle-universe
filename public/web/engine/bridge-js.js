@@ -392,6 +392,14 @@ export async function createInstantiator(options, swift) {
                     tmpRetString = undefined;
                     return ret;
                 },
+                mazeTracePreview: function bjs_mazeTracePreview(request) {
+                    const requestBytes = textEncoder.encode(request);
+                    const requestId = swift.memory.retain(requestBytes);
+                    instance.exports.bjs_mazeTracePreview(requestId, requestBytes.length);
+                    const ret = tmpRetString;
+                    tmpRetString = undefined;
+                    return ret;
+                },
             };
             _exports = exports;
             return exports;
