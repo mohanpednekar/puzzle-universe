@@ -2,6 +2,28 @@ import XCTest
 @testable import PuzzleCore
 
 final class WeeklyLeagueTests: XCTestCase {
+    func testReleaseInstantsRemainUTCWhenRenderedInLocalTimeZones() {
+        let week = LeagueWeek(containing: DayKey(year: 2027, month: 3, day: 8))
+        let slots = WeeklyLeaguePolicy.announced(week: week, league: .asteroid)
+        let monday = CanonicalCalendar.globalLeague.boundary(of: week.monday)
+        let closes = CanonicalCalendar.globalLeague.boundary(of: week.next.monday)
+        XCTAssertEqual(closes.timeIntervalSince(monday), 7 * 86400)
+        XCTAssertEqual(slots.map { $0.releaseInstant.timeIntervalSince(monday) }, [0, 86400, 172800, 259200, 345600])
+        for (zone, day, hour, minute, closeHour) in [
+            ("Etc/UTC", 8, 0, 0, 0), ("Asia/Kolkata", 8, 5, 30, 5),
+            ("America/Los_Angeles", 7, 16, 0, 17), ("Europe/Berlin", 8, 1, 0, 1)
+        ] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: zone)!
+            let opening = calendar.dateComponents([.day, .hour, .minute], from: slots[0].releaseInstant)
+            XCTAssertEqual(opening.day, day, zone)
+            XCTAssertEqual(opening.hour, hour, zone)
+            XCTAssertEqual(opening.minute, minute, zone)
+            XCTAssertEqual(calendar.component(.hour, from: closes), closeHour, zone)
+            XCTAssertEqual(WeeklyLeaguePolicy.utcDay(at: slots[0].releaseInstant.timeIntervalSince1970), week.monday)
+        }
+    }
+
     private let week = LeagueWeek(containing: DayKey(year: 2027, month: 1, day: 4))
     private func timestamp(_ day: Int, _ seconds: Int = 1) -> Double { Double(week.monday.dayNumber * 86_400 + day * 86_400 + seconds) }
 

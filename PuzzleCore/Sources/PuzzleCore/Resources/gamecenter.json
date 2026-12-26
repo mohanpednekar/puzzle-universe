@@ -82,16 +82,16 @@
     },
     {
       "id": "logiverse.league.weekly.pulsar",
-      "name": "Pulsar league week",
-      "description": "This week's total time in the Pulsar league. Lowest wins.",
+      "name": "Supernova league week",
+      "description": "This week's total time in the Supernova league. Lowest wins.",
       "format": "ELAPSED_TIME_SECOND",
       "sort": "ASC",
       "recurrence": "weekly"
     },
     {
       "id": "logiverse.league.weekly.magnetar",
-      "name": "Magnetar league week",
-      "description": "This week's total time in the Magnetar league. Lowest wins.",
+      "name": "Pulsar league week",
+      "description": "This week's total time in the Pulsar league. Lowest wins.",
       "format": "ELAPSED_TIME_SECOND",
       "sort": "ASC",
       "recurrence": "weekly"

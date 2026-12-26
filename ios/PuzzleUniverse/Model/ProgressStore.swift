@@ -304,7 +304,7 @@ final class ProgressStore {
         return DayKey(date: date)
     }
 
-    private func leagueBoundary(_ day: DayKey) -> Date {
+    func leagueBoundary(_ day: DayKey) -> Date {
         if isCanonicalCandidate || league.rulesVersion.isScoreBased { return CanonicalCalendar.globalLeague.boundary(of: day) }
         return day.date()
     }

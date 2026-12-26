@@ -54,7 +54,16 @@ final class LeagueTests: XCTestCase {
     func testTriesShrinkAsYouClimb() {
         XCTAssertEqual(LeagueRulesVersion.classic.order.map { LeagueRulesVersion.classic.tries(in: $0) }, [8, 7, 6, 5, 4, 3, 2, 1])
         XCTAssertEqual(LeagueRulesVersion.classic.order.map(\.displayName),
-                       ["Asteroid", "Comet", "Moon", "Planet", "Magnetar", "Pulsar", "Quasar", "Singularity"])
+                       ["Asteroid", "Comet", "Moon", "Planet", "Pulsar", "Supernova", "Quasar", "Singularity"])
+    }
+
+    func testExpandedDisplayNamesPreserveStableLeagueIdentities() {
+        XCTAssertEqual(League.allCases.map(\.displayName),
+                       ["Asteroid", "Comet", "Moon", "Planet", "Protostar", "Hypergiant",
+                        "Supernova", "Pulsar", "Quasar", "Singularity"])
+        XCTAssertEqual(League.allCases.map(\.rawValue), [1, 2, 3, 4, 9, 10, 6, 5, 7, 8])
+        XCTAssertEqual(League(rawValue: 6)?.displayName, "Supernova")
+        XCTAssertEqual(League(rawValue: 5)?.displayName, "Pulsar")
     }
 
     func testSingularityIsTheTopOneIn128() {
