@@ -401,7 +401,11 @@ struct GameView: View {
 
     private func bottomTools(_ session: GameSession, columns: Int) -> some View {
         VStack(spacing: 12) {
-            if model.isCanonical && model.onlineActionRejected {
+            if model.isCanonical && model.mazeStrokeTimedOut {
+                Text("Stroke not saved. Draw in shorter strokes to keep your online clock synced.")
+                    .font(.caption).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("maze-stroke-timeout")
+            } else if model.isCanonical && model.onlineActionRejected {
                 Text("Action not completed. Check your available Photons or try another move.")
                     .font(.caption).multilineTextAlignment(.center)
                     .accessibilityIdentifier("canonical-action-rejected")
@@ -753,9 +757,13 @@ struct GameView: View {
                     conflicts: store.settings.highlightConflicts ? model.conflicts : [], hintCells: model.hintCells,
                     highlightPeers: store.settings.highlightPeers, showRuleColors: store.settings.highlightConflicts,
                     onTap: { model.tap($0) }, onPaint: { model.paint($0, isFirst: $1) }, onPaintEnd: { model.endPaint() }, mazeGestureVersion: model.mazeGestureVersion,
-                    mazeLocked: model.isLocked, onMazeBegin: { model.beginMazeGesture() },
+                    mazeLocked: model.isLocked || !isRouteCurrent(),
+                    onMazeBegin: { isRouteCurrent() ? model.beginMazeGesture() : nil },
                     onMazeCancel: { model.cancelMazeGesture($0) },
-                    onMaze: { model.mazeAction($0, gestureElapsed: $1, gesture: $2) })
+                    onMaze: { action, duration, token in
+                        guard isRouteCurrent() else { model.cancelMazeGesture(token); return }
+                        model.mazeAction(action, gestureElapsed: duration, gesture: token)
+                    })
     }
 
     @ViewBuilder

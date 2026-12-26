@@ -332,6 +332,32 @@ final class CanonicalSoloAuthority {
         if mazeGesture?.token == token { mazeGesture = nil }
     }
 
+    enum MazeCheckpointDisposition: Equatable {
+        case deferWhileDrawing, cancelStroke
+    }
+
+    /// A small margin is reserved within the existing strict 15-second budget for
+    /// the one-second pulse and immediate checkpoint/commit work. This is not a
+    /// client elapsed input: only the authority's monotonic clock is inspected.
+    static func mazeCheckpointMayWait(elapsed: TimeInterval) -> Bool {
+        elapsed.isFinite && elapsed >= 0 && elapsed < 12
+    }
+
+    func mazeCheckpointDisposition(_ token: UUID) -> MazeCheckpointDisposition {
+        guard let evidence = mazeGesture, evidence.token == token,
+              let (id, attempt) = try? activeAttempt(), evidence.puzzleID == id,
+              evidence.attemptID == attempt, evidence.generation == generation,
+              evidence.revision == confirmed?.state.revision, let admittedSession,
+              admittedSession.puzzle.kind == .maze, !admittedSession.completed else { return .cancelStroke }
+        // League's admitted UTC wall time is independently verified on commit;
+        // its transient stroke is bounded too, without inventing paid/paused time.
+        guard let origin = activeSince ?? (admittedSession.leagueAttempt != nil ? evidence.since : nil)
+        else { return .cancelStroke }
+        let parts = origin.duration(to: clock.now).components
+        let elapsed = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        return Self.mazeCheckpointMayWait(elapsed: elapsed) ? .deferWhileDrawing : .cancelStroke
+    }
+
     func play(_ action: CanonicalBoardAction, mazeToken: UUID? = nil) async throws {
         // Reopening an existing timed board must not silently resume.
         if let admittedSession, admittedSession.isTimed, admittedSession.leagueAttempt == nil,

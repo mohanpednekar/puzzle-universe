@@ -63,6 +63,7 @@ final class GameModel: SaveWriter {
         didSet { if onlineFailure { invalidateMazeGesture() } }
     }
     private(set) var onlineActionRejected = false
+    private(set) var mazeStrokeTimedOut = false
     var isCanonical: Bool { authority != nil }
     var onlineLocked: Bool { authority.map { !$0.mayMutate } ?? false }
     @ObservationIgnored private var canonicalPaintCells: [Int] = []
@@ -393,6 +394,7 @@ final class GameModel: SaveWriter {
     }
 
     private func begin(_ original: GameSession, isNew: Bool) {
+        mazeStrokeTimedOut = false
         invalidateMazeGesture()
         var s = original
         s.identifyLegacyUndoLeague(store.league.league)
@@ -673,6 +675,14 @@ final class GameModel: SaveWriter {
                 // Keep the five-second authority checkpoint, not a cloud
                 // write per visual tick. No missed haptics are replayed.
                 guard preview >= 5 else { continue }
+                // Do not destroy a valid grouped stroke merely because it crosses
+                // a normal five-second checkpoint. Only the authority can decide
+                // whether this exact gesture still fits its strict time budget.
+                if let token = self.mazeGestureID {
+                    if authority.mazeCheckpointDisposition(token) == .deferWhileDrawing { continue }
+                    self.invalidateMazeGesture()
+                    self.mazeStrokeTimedOut = true
+                }
                 self.onlinePending = true
                 do {
                     try await authority.checkpoint(pausing: false)
@@ -703,6 +713,7 @@ final class GameModel: SaveWriter {
     }
 
     func restartCanonical() {
+        mazeStrokeTimedOut = false
         invalidateMazeGesture()
         guard let authority, !onlinePending, !onlineFailure, authority.mayMutate else { return }
         onlinePending = true
@@ -823,6 +834,7 @@ final class GameModel: SaveWriter {
         if let previous = mazeGestureID { cancelMazeGesture(previous) }
         let token = UUID()
         guard !isCanonical || authority?.beginMazeGesture(token) == true else { return nil }
+        mazeStrokeTimedOut = false
         mazeGestureID = token
         return token
     }
