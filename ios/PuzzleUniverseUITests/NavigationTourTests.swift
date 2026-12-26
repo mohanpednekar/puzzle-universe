@@ -14,6 +14,9 @@ final class NavigationTourTests: XCTestCase {
         app.launch()
         let launcher = app.buttons["dev-mode-button"]
         XCTAssertTrue(launcher.waitForExistence(timeout: 10) && launcher.isHittable)
+        let initialTab = app.tabButton("Today")
+        XCTAssertTrue(initialTab.waitForExistence(timeout: 5) && initialTab.isHittable)
+        let originalFrame = initialTab.frame
         launcher.tap()
         let useDev = app.switches["dev-save-toggle"]
         XCTAssertTrue(useDev.waitForExistence(timeout: 5) && useDev.isHittable)
@@ -117,6 +120,9 @@ final class NavigationTourTests: XCTestCase {
         XCTAssertFalse(app.buttons["Apply"].isHittable)
         app.buttons["dev-panel-close"].tap()
         XCTAssertTrue(launcher.waitForExistence(timeout: 5) && launcher.isHittable)
+        XCTAssertTrue(initialTab.waitForExistence(timeout: 5) && initialTab.isHittable)
+        XCTAssertEqual(initialTab.frame.minY, originalFrame.minY, accuracy: 1, "Closed Dev dock never displaces native navigation")
+        XCTAssertEqual(initialTab.frame.midX, originalFrame.midX, accuracy: 1)
     }
 
     @MainActor
@@ -469,7 +475,7 @@ final class NavigationTourTests: XCTestCase {
                 attachScreenshot(app, "adaptive-wide-\(tab.lowercased())")
             }
         } else {
-            XCTAssertFalse(app.hasVerticalTabRail, "Compact navigation keeps the bottom console")
+            XCTAssertFalse(app.hasVerticalTabRail, "Compact navigation keeps native tabs")
         }
     }
 
@@ -890,9 +896,8 @@ final class NavigationTourTests: XCTestCase {
         // scrolling.
         let resume = app.buttons["today-continue"]
         app.assertOnScreen(resume, "continue bar")
-        if !app.hasVerticalTabRail {
-            XCTAssertLessThanOrEqual(resume.frame.maxY, app.tabButton("Today").frame.minY, "Continue is clear of the large Today tab")
-            XCTAssertLessThan(app.tabButton("Today").frame.minY - resume.frame.maxY, 20, "and sits right above it")
+        if !app.hasVerticalTabRail && app.tabButton("Today").frame.midY > app.windows.firstMatch.frame.midY {
+            XCTAssertLessThanOrEqual(resume.frame.maxY, app.tabButton("Today").frame.minY + 1, "Continue is clear of the native tabs")
         } else {
             XCTAssertGreaterThan(resume.frame.midY, app.windows.firstMatch.frame.midY, "Continue is docked at the bottom")
         }
@@ -1015,10 +1020,10 @@ final class NavigationTourTests: XCTestCase {
         attachScreenshot(app, "11-archive-by-puzzle")
     }
 
-    /// Today is the largest tab, in the middle; every tab can be pressed and says when it's chosen,
-    /// also at accessibility text sizes.
+    /// Native tabs retain the same five destinations and selected traits at
+    /// normal and accessibility text sizes. The wide rail keeps its old hierarchy.
     @MainActor
-    func testTheTabBarCentresOnToday() throws {
+    func testNativeTabsKeepStableSelectionAndReachability() throws {
         continueAfterFailure = true
         for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
             let app = XCUIApplication.onTestDay()
@@ -1029,14 +1034,25 @@ final class NavigationTourTests: XCTestCase {
             XCTAssertTrue(today.isSelected, "the app opens on Today")
             if app.hasVerticalTabRail {
                 XCTAssertEqual(today.frame.midY, window.midY, accuracy: 12, "Today sits in the middle of the rail")
+                let rail = ["Atlas", "Expedition", "Today", "Profile", "League"].map { app.tabButton($0) }
+                XCTAssertTrue(rail.allSatisfy { $0.exists && $0.isHittable })
+                let positions = rail.map { $0.frame.midY }
+                XCTAssertEqual(positions, positions.sorted(), "The same five routes retain their order on the wide rail")
             } else {
-                XCTAssertEqual(today.frame.midX, window.midX, accuracy: 1, "Today sits in the middle")
+                let atlas = app.tabButton("Atlas"), journey = app.tabButton("Expedition")
+                let profile = app.tabButton("Profile"), league = app.tabButton("League")
+                XCTAssertTrue([atlas, journey, profile, league].allSatisfy { $0.exists && $0.isHittable })
+                let positions = [atlas, journey, today, profile, league].map { $0.frame.midX }
+                XCTAssertTrue(positions == positions.sorted() || positions == positions.sorted(by: >),
+                              "The four main native tabs precede League (mirrored for RTL)")
+                XCTAssertTrue(app.tabBars.firstMatch.exists, "Compact navigation is a real native tab bar")
             }
             for name in ["Atlas", "Expedition", "League", "Profile"] {
                 let tab = app.tabButton(name)
-                XCTAssertLessThan(tab.frame.height, today.frame.height, "Today is larger than \(name)")
+                if app.hasVerticalTabRail { XCTAssertLessThan(tab.frame.height, today.frame.height, "The old rail keeps its hierarchy") }
                 XCTAssertGreaterThanOrEqual(tab.frame.width, 44, "\(name) is wide enough to press")
                 XCTAssertLessThanOrEqual(tab.frame.maxY, window.maxY, "\(name) is on screen")
+                XCTAssertTrue(tab.isHittable)
                 tab.tap()
                 XCTAssertTrue(tab.isSelected, "\(name) shows it's chosen")
                 XCTAssertFalse(today.isSelected, "Today isn't")
@@ -1045,6 +1061,55 @@ final class NavigationTourTests: XCTestCase {
             today.tap()
             XCTAssertTrue(today.isSelected, "back to Today")
         }
+    }
+
+    /// The native accessory opens the actual saved board from another tab. Its
+    /// close button only hides the suggestion; it cannot spend or erase progress.
+    @MainActor
+    func testNativeResumeAccessoryPreservesGame() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication.onTestDay()
+        app.launchArguments += ["-sample-dailies", "0", "-test-store", "-reset-test-store"]
+        app.launch()
+        XCTAssertTrue(app.tabButton("Today").waitForExistence(timeout: 10))
+        guard #available(iOS 26.1, *), !app.hasVerticalTabRail else {
+            throw XCTSkip("Native bottom accessory is available in compact layouts on iOS 26.1+")
+        }
+        let resume = app.buttons["today-continue"]
+        XCTAssertFalse(resume.exists, "No filler accessory before a puzzle is played")
+        let daily = app.buttons["daily-sudoku"]
+        XCTAssertTrue(daily.waitForExistence(timeout: 10) && daily.isHittable)
+        daily.tap()
+        XCTAssertTrue(app.buttons["number-pad-9"].waitForExistence(timeout: 30))
+        app.dismissFirstRules()
+        app.enterOneNumber()
+        app.goBack()
+        XCTAssertTrue(resume.waitForExistence(timeout: 10) && resume.isHittable)
+        let bank = app.descendants(matching: .any)["token-bank"]
+        XCTAssertTrue(bank.waitForExistence(timeout: 5))
+        let balance = bank.label
+        XCTAssertTrue(balance.contains("9 of 10"))
+        app.openTab("Atlas")
+        XCTAssertTrue(resume.waitForExistence(timeout: 5) && resume.isHittable)
+        XCTAssertEqual(app.buttons.matching(identifier: "today-continue").count, 1)
+        let atlas = app.tabButton("Atlas")
+        XCTAssertEqual(bank.label, balance)
+        attachScreenshot(app, "native-tab-resume-accessory")
+        resume.tap()
+        let paused = app.buttons["Resume"].firstMatch
+        XCTAssertTrue(paused.waitForExistence(timeout: 30) && paused.isHittable)
+        XCTAssertFalse(atlas.exists && atlas.isHittable, "The game hides native tabs")
+        XCTAssertFalse(resume.exists && resume.isHittable, "The playing board has no accessory")
+        app.goBack()
+        XCTAssertTrue(atlas.waitForExistence(timeout: 10) && atlas.isSelected)
+        XCTAssertEqual(bank.label, balance, "Resume does not spend a second Photon")
+        XCTAssertTrue(resume.waitForExistence(timeout: 5) && resume.isHittable)
+        app.buttons["today-continue-hide"].tap()
+        XCTAssertTrue(resume.waitForNonExistence(timeout: 5))
+        app.openTab("Today")
+        XCTAssertTrue(daily.waitForExistence(timeout: 5) && daily.isHittable)
+        daily.tap()
+        XCTAssertTrue(paused.waitForExistence(timeout: 30) && paused.isHittable, "Hiding the accessory leaves the saved game intact")
     }
 
     /// The five dailies stay balanced, and on one screen, however far along the player is.
