@@ -158,7 +158,7 @@ Fall back to the primitive pattern when `Vibrator.areAllPrimitivesSupported` is 
 The simulator plays no haptics, so after a haptics change, try on an iPhone 8 or newer. In internal TestFlight builds, **🧪 Dev › Feel every haptic** plays each one, and **Space flights** and **Replay a promotion flight** show the flights with theirs.
 
 - Tapping cells, placing digits and toggling notes feel light and distinct from each other.
-- A nonogram or maze tap lands; a fast drag ticks evenly without a continuous buzz and warns once.
+- A nonogram tap lands and a fast drag ticks evenly without a continuous buzz. Maze draws play one paint (or conflict) event per accepted grouped swipe; a drawn edge tap plays clear. Empty taps, retraces, wall-only or cancelled gestures are silent. A solved swipe plays only its celebration.
 - Crossing out a square that a queen attacks never warns; leaving a queen there does.
 - Completing a row, column or box gives a rising double tap.
 - A peg jump or a sowing feels like a lift and a landing; a move that leaves nothing to do falls away softly.

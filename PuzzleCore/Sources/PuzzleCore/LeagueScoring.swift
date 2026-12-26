@@ -111,6 +111,13 @@ public enum LeagueScoring {
     /// empirical competitive player data. Recalibrating after a weekly occurrence
     /// opens requires a new reference version, not an edit to previous scores.
     public static func reference(for puzzle: Puzzle) -> Reference {
+        if puzzle.kind == .maze {
+            // A weekly occurrence's frozen reference is based on the original logical
+            // cell-decision trace, not the actual player's path representation. Preserve
+            // that exact number when input changes to edges; never change old score scale.
+            return Reference(milliseconds: Int(Achievements.typicalSeconds(for: puzzle) * 1_000)
+                             * MazePath.frozenReferencePercent(in: puzzle) / 100)
+        }
         if puzzle.kind.isMoveBased {
             var session = GameSession(puzzle: puzzle)
             var work = 0

@@ -44,9 +44,10 @@ final class DailySessionTests: XCTestCase {
         let extra = try XCTUnwrap(store.dailyExtras(day, tier: .easy).first { gridKinds.contains($0) })
         let extraBoard = DailyChallenge.puzzle(for: extra, day: day, tier: .easy)
         var extraSolve = GameSession(puzzle: extraBoard, dailyDay: day)
-        for cell in 0..<extraBoard.cellCount where extraBoard.givens[cell] == nil {
+        if extraBoard.kind == .maze { extraSolve.drawMaze(MazePath.solution(in: extraBoard)) }
+        else { for cell in 0..<extraBoard.cellCount where extraBoard.givens[cell] == nil {
             extraSolve.set(cell, to: extraBoard.solution[cell])
-        }
+        } }
         extraSolve.elapsed = 15
         XCTAssertTrue(extraSolve.completed)
         XCTAssertTrue(store.recordSolve(extraSolve))
@@ -389,7 +390,8 @@ final class DailySessionTests: XCTestCase {
                 _ = session.clearMistakes()
                 XCTAssertEqual(session.checksUsed, 1, "The actual unfinished board received Check")
             }
-            if puzzle.kind.isMoveBased {
+            if puzzle.kind == .maze { session.drawMaze(MazePath.solution(in: puzzle)) }
+            else if puzzle.kind.isMoveBased {
                 while !session.completed, let move = MoveRules.nextMove(in: puzzle, entries: session.entries, movesMade: session.movesMade) {
                     session.make(move)
                 }

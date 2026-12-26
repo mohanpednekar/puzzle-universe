@@ -9,6 +9,7 @@ let saveKey = 'logiverse.web.v1'
 const difficultyCosts = { beginner: 1, easy: 1, medium: 1, hard: 2, expert: 3 }
 let api, saved = '', model, selected = null, pencil = false, running = false, elapsed = 0, startClock = 0, busy = false
 let stale = false, placementLocked = false, adID = null
+let mazeGestureGeneration=0
 let practiceClockAt=0
 let brush=1,pieceTransforms={}
 let h5Test = null, hintText = '', hintCells = []
@@ -229,8 +230,13 @@ function command(type, extra={}, paint=true) {
     const commandTime=now()
     const result=JSON.parse(api.sudokuCommand(saved, JSON.stringify({type,...extra,region,today:localDay(),playerSeed,...localClock(),elapsed:seconds()}), commandTime))
     if (!result.save || typeof result.core!=='number') throw Error('Saved game or engine is invalid. Existing save retained.')
+    if (result.mazeNoOp) return false // No board or timer write for an unchanged Maze action.
     localStorage.setItem(saveKey,result.save)
     const previous=model
+    if (previous?.puzzleID!==result.puzzleID || previous?.mode!==result.mode ||
+        ['start','startDaily','startPack','startPractice','abandonPractice','restart','resume','leave','viewMode','mazeStroke','mazeTap','mazeDraw','mazeRemove','undo','fix'].includes(type)) {
+      mazeGestureGeneration++;cancelMazeStroke()
+    }
     const oldSample=practiceClockAt
     saved=result.save; model=result; practiceClockAt=commandTime
     const boardClosed=previous?.mode==='practice'&&previous?.size&&!result.size
@@ -242,13 +248,13 @@ function command(type, extra={}, paint=true) {
     const oldDay=Math.floor(oldSample/86400),newDay=Math.floor(commandTime/86400)
     const practiceDayChanged=backgroundRefresh&&previous?.practice&&result.practice&&oldDay!==newDay
     const weekChanged=practiceDayChanged&&Math.floor((oldDay+3)/7)!==Math.floor((newDay+3)/7)
-    const moved=previous?.puzzleID===result.puzzleID&&previous?.entries?.some((v,i)=>v!==result.entries[i])
-    if(!result.error&&moved&&model.haptics&&typeof navigator.vibrate==='function'&&['set','paint','move','undo'].includes(type)){
+    const moved=previous?.puzzleID===result.puzzleID&&(previous?.entries?.some((v,i)=>v!==result.entries[i]) || JSON.stringify(previous?.mazeEdges)!==JSON.stringify(result.mazeEdges))
+    if(!result.error&&moved&&model.haptics&&typeof navigator.vibrate==='function'&&['set','paint','move','undo','mazeStroke','mazeDraw','mazeTap','mazeRemove'].includes(type)){
       const strength=['beginner','easy','medium','hard','expert'].indexOf(model.difficulty)+1
       navigator.vibrate(result.completed?[12,20,16+strength*4,30,20+strength*9]:8)
     }
     if (!result.error && type==='hint') { hintText=result.hint??''; hintCells=result.hintCells??[] }
-    if (!result.error && ['start','startDaily','startPack','startPractice','abandonPractice','restart','resume','leave','viewMode','set','note','paint','move','undo','check','fix'].includes(type)) {hintText='';hintCells=[]}
+    if (!result.error && ['start','startDaily','startPack','startPractice','abandonPractice','restart','resume','leave','viewMode','set','note','paint','move','undo','check','fix','mazeStroke','mazeDraw','mazeTap','mazeRemove'].includes(type)) {hintText='';hintCells=[]}
     if (['start','startDaily','startPack','startPractice','abandonPractice','restart','resume','leave','viewMode'].includes(type)&&!result.error) { stop(); elapsed=result.elapsed; selected=null; pencil=false; brush=1; pieceTransforms={} }
     if(type==='startPractice'&&!result.error&&result.started&&!result.completed)resume()
     if (result.completed) { stop(); elapsed=result.elapsed }
@@ -351,7 +357,19 @@ function render() {
   const blocked=stale||busy||paused||model.completed
   renderBoard($('board'),model,{selected,hintCells,blocked,onCell:choose})
   renderPad($('pad'),model,{selected,brush,pencil,pieceTransforms,blocked,onValue:move,onBrush:v=>{brush=v;render()}})
-  $('boardInfo').textContent=[model.movesLeft!=null?`Moves left ${model.movesLeft}`:'',model.magicConstant!=null?`Target sum ${model.magicConstant}`:'',model.referenceSeconds!=null?`Reference ${Math.round(model.referenceSeconds)}s`:'',active&&model.mode==='practice'?'Clock runs even when the board is hidden or you leave':''].filter(Boolean).join(' · ')
+  if(model.kind==='maze'&&has&&!blocked){
+    const pad=$('pad'),origin=selected
+    if(origin!=null){
+      for(const [direction,delta,bit] of [['north',-model.size,1],['east',1,2],['south',model.size,4],['west',-1,8]]){
+        const to=origin+delta
+        if(!(model.layout[origin]&bit)||to<0||to>=model.size**2||(bit===2&&origin%model.size===model.size-1)||(bit===8&&origin%model.size===0))continue
+        const edge={from:Math.min(origin,to),to:Math.max(origin,to)},drawn=model.mazeEdges.some(x=>x.from===edge.from&&x.to===edge.to)
+        const b=document.createElement('button');b.type='button';b.textContent=(drawn?'Remove ':'Draw ')+direction+(drawn&&model.nextMazeRemovalPenalty>0?' +'+model.nextMazeRemovalPenalty+'s':'')
+        b.onclick=()=>{if(mazeCommand(drawn?'mazeRemove':'mazeDraw',drawn?{mazeEdge:edge}:{cells:[origin,to]})){selected=to;render();board.querySelector(`[data-cell="${to}"]`)?.focus()}};pad.append(b)
+      }
+    }
+  }
+  $('boardInfo').textContent=[model.kind==='maze'&&model.nextMazeRemovalPenalty>0?`Remove edge +${model.nextMazeRemovalPenalty}s`:null,model.movesLeft!=null?`Moves left ${model.movesLeft}`:'',model.magicConstant!=null?`Target sum ${model.magicConstant}`:'',model.referenceSeconds!=null?`Reference ${Math.round(model.referenceSeconds)}s`:'',active&&model.mode==='practice'?'Clock runs even when the board is hidden or you leave':''].filter(Boolean).join(' · ')
   updateClock()
 }
 function card(text,label,action,disabled=false){
@@ -636,18 +654,59 @@ function choose(i) {
       if(command('move',{cell:target.from,to:target.to})&&!old&&model.started&&!model.completed){resume();render()}
     } else {selected=moves.some(m=>m.from===i)?i:null;render()}
   } else if(model.usesNumberPad) {selected=i;render();$('board').querySelector(`[data-cell="${i}"]`)?.focus()}
+  else if(model.kind==='maze'){selected=i;render();$('board').querySelector(`[data-cell="${i}"]`)?.focus()}
   else {
     let value=model.entries[i]
     if(['shapeFit','mapColouring','nonogram'].includes(model.kind)) value=value===brush?null:brush
-    else if(model.kind==='maze') value=value===1?null:1
     else value=value==null?1:value===1?0:null
     selected=i; move(value)
   }
 }
 // Pointer capture belongs to the board, not a cell that the renderer replaces.
 // One completed stroke is submitted as one shared PuzzleCore paint action.
-let stroke=null,suppressPointerClick=false
-const paintKinds=['nonogram','maze','shapeFit']
+let stroke=null,suppressPointerClick=false,mazePreviewFrame=0
+const paintKinds=['nonogram','shapeFit']
+const mazePoint=(x,y)=>{const r=board.getBoundingClientRect();return {x:(x-r.left-board.clientLeft)*model.size/board.clientWidth,y:(y-r.top-board.clientTop)*model.size/board.clientHeight}}
+function clearMazePreview(){
+  if(mazePreviewFrame){cancelAnimationFrame(mazePreviewFrame);mazePreviewFrame=0}
+  board.querySelectorAll('.maze-preview').forEach(el=>el.remove())
+}
+function cancelMazeStroke(){
+  if(!stroke?.maze)return
+  stroke=null;clearMazePreview()
+}
+function mazeStrokeCurrent(current){
+  return current?.maze&&current.generation===mazeGestureGeneration&&current.puzzleID===model?.puzzleID&&
+    current.mode===model?.mode&&current.day===model?.activeDay
+}
+function previewMazeStroke(){
+  const current=stroke
+  if(mazePreviewFrame||!mazeStrokeCurrent(current)||!current.moved)return
+  mazePreviewFrame=requestAnimationFrame(()=>{
+    mazePreviewFrame=0
+    if(stroke!==current||!mazeStrokeCurrent(current))return
+    board.querySelectorAll('.maze-preview').forEach(el=>el.remove())
+    // The same Swift trace handles real input and preview. JS only displays already
+    // validated segments; no pathfinding, inferred links, or save write.
+    const edges=JSON.parse(api.mazeTracePreview(JSON.stringify({size:model.size,layout:model.layout,points:current.points})))
+    for(const edge of edges){
+      if(model.mazeEdges.some(e=>e.from===edge.from&&e.to===edge.to))continue
+      for(const [cell,other] of [[edge.from,edge.to],[edge.to,edge.from]]){
+        const delta=other-cell,side=delta===1?'east':delta===-1?'west':delta===model.size?'south':'north'
+        const link=node('span','maze-link maze-preview '+side)
+        link.dataset.mazePreview=edge.from+'-'+edge.to;link.setAttribute('aria-hidden','true')
+        board.querySelector(`[data-cell="${cell}"]`)?.append(link)
+      }
+    }
+  })
+}
+function mazeCommand(type,extra={}){
+  if(!model||model.kind!=='maze'||stale||busy||model.completed||(model.timed&&model.started&&!running))return false
+  const wasStarted=model.started
+  const ok=command(type,extra)
+  if(ok&&!wasStarted&&model.timed&&model.started&&!model.completed){elapsed=model.elapsed;resume();render()}
+  return ok
+}
 const board=$('board')
 function strokeCell(x,y){
   const b=document.elementFromPoint(x,y)?.closest('button[data-cell]')
@@ -662,31 +721,46 @@ function previewStroke(x,y){
   stroke.cells.add(cell.i);cell.b.classList.add('stroke-preview')
 }
 board.addEventListener('pointerdown',e=>{
-  if(!model||!paintKinds.includes(model.kind)||e.button!==0||stale||busy||model.completed||(model.timed&&model.started&&!running))return
+  if(!model||!(paintKinds.includes(model.kind)||model.kind==='maze')||e.button!==0||stale||busy||model.completed||(model.timed&&model.started&&!running))return
+  if(model.kind==='maze'){
+    e.preventDefault();board.setPointerCapture(e.pointerId)
+    stroke={id:e.pointerId,maze:true,points:[mazePoint(e.clientX,e.clientY)],startX:e.clientX,startY:e.clientY,moved:false,startedAt:performance.now(),
+      generation:mazeGestureGeneration,puzzleID:model.puzzleID,mode:model.mode,day:model.activeDay}
+    return
+  }
   const cell=strokeCell(e.clientX,e.clientY)
   if(!cell)return
   e.preventDefault()
   board.setPointerCapture(e.pointerId)
-  const paint=model.kind==='maze'?1:brush
+  const paint=brush
   stroke={id:e.pointerId,cells:new Set(),value:model.entries[cell.i]===paint?null:paint,startedAt:performance.now()}
   previewStroke(e.clientX,e.clientY)
 })
 board.addEventListener('pointermove',e=>{
   if(stroke?.id!==e.pointerId)return
+  if(stroke.maze){for(const p of [...(e.getCoalescedEvents?.()??[]),e]){if(stroke.points.length<8192)stroke.points.push(mazePoint(p.clientX,p.clientY));if(Math.hypot(p.clientX-stroke.startX,p.clientY-stroke.startY)>=6)stroke.moved=true}previewMazeStroke();return}
   for(const p of e.getCoalescedEvents?.()??[e])previewStroke(p.clientX,p.clientY)
   previewStroke(e.clientX,e.clientY)
 })
 board.addEventListener('pointerup',e=>{
   if(stroke?.id!==e.pointerId)return
-  previewStroke(e.clientX,e.clientY)
+  if(!stroke.maze)previewStroke(e.clientX,e.clientY)
   const current=stroke;stroke=null
   if(board.hasPointerCapture(e.pointerId))board.releasePointerCapture(e.pointerId)
   suppressPointerClick=true;setTimeout(()=>{suppressPointerClick=false},0)
+  if(current.maze){
+    clearMazePreview()
+    if(!mazeStrokeCurrent(current))return
+    if(current.points.length<8192)current.points.push(mazePoint(e.clientX,e.clientY))
+    const moved=current.moved||Math.hypot(e.clientX-current.startX,e.clientY-current.startY)>=6
+    mazeCommand(moved?'mazeStroke':'mazeTap',{mazePoints:current.points,gestureElapsed:(performance.now()-current.startedAt)/1000});return
+  }
   const wasStarted=model.started
   const ok=command('paint',{cells:[...current.cells],value:current.value,gestureElapsed:(performance.now()-current.startedAt)/1000})
   if(ok&&!wasStarted&&model.timed&&model.started&&!model.completed){elapsed=model.elapsed;resume();render()}
 })
-board.addEventListener('pointercancel',e=>{if(stroke?.id===e.pointerId){stroke=null;render()}})
+board.addEventListener('pointercancel',e=>{if(stroke?.id===e.pointerId){if(stroke.maze)cancelMazeStroke();else {stroke=null;render()}}})
+board.addEventListener('lostpointercapture',e=>{if(stroke?.id===e.pointerId&&stroke.maze)cancelMazeStroke()})
 board.addEventListener('click',e=>{if(suppressPointerClick&&e.detail>0){e.preventDefault();e.stopImmediatePropagation();suppressPointerClick=false}},true)
 function move(value) {
   if (selected===null||!model||stale||busy||model.completed||(model.timed&&model.started&&!running)) return
@@ -711,7 +785,7 @@ $('dailyCards').addEventListener('pointerdown',e=>{if(e.pointerType==='touch')da
 $('dailyCards').addEventListener('pointercancel',()=>{dailySwipe=null})
 $('dailyCards').addEventListener('pointerup',e=>{if(!dailySwipe||!model.daily)return;const dx=e.clientX-dailySwipe.x,dy=e.clientY-dailySwipe.y;dailySwipe=null;if(Math.abs(dx)<50||Math.abs(dx)<Math.abs(dy))return;const tiers=model.daily.tiers;const next=tiers[tiers.findIndex(t=>t.id===dailyTier)+(dx<0?1:-1)];if(next){dailySwiped=true;setTimeout(()=>{dailySwiped=false},0);dailyTier=next.id;renderDaily()}})
 $('dailyCards').addEventListener('click',e=>{if(dailySwiped&&e.detail>0){e.preventDefault();e.stopImmediatePropagation();dailySwiped=false}},true)
-$('pause').onclick=()=>{if(running){stop();command('tick')}else if(model.started){if(model.mode==='practice'){if(!command('tick',{},false)||!model.size)return;elapsed=Math.max(elapsed,model.elapsed)}resume();render()}}
+$('pause').onclick=()=>{cancelMazeStroke();if(running){stop();command('tick')}else if(model.started){if(model.mode==='practice'){if(!command('tick',{},false)||!model.size)return;elapsed=Math.max(elapsed,model.elapsed)}resume();render()}}
 $('undo').onclick=()=>command('undo')
 $('erase').onclick=()=>move(null)
 $('notes').onclick=()=>{pencil=!pencil;render()}
@@ -738,19 +812,33 @@ $('rulesClose').onclick=()=>$('rules').close()
 $('check').onclick=()=>{
   // Check only reports. Taking the mistakes out is the player's choice.
   if (!command('check')||!model.checkCount) return
-  const what=model.checkCount===1?'1 mistake':`${model.checkCount} mistakes`
+  const what=model.kind==='maze'?`${model.checkCount} wrong edge${model.checkCount===1?'':'s'}`:model.checkCount===1?'1 mistake':`${model.checkCount} mistakes`
   const cost=model.checkSeconds?`adds ${model.checkSeconds}s`:'adds no time'
-  if (confirm(`${what}. Undoing ${model.checkCount===1?'it':'them'} ${cost}. Undo?`)) command('fix')
+  const action=model.kind==='maze'?'Remove':'Undo'
+  if (confirm(`${what}. ${action==='Remove'?'Removing':'Undoing'} ${model.checkCount===1?'it':'them'} ${cost}. ${action}?`)) command('fix')
 }
 $('refill').onclick=()=>command('refill')
 document.addEventListener('keydown',e=>{
   // How to play holds the game: no board edits behind it.
   if($('freePlayDialog').open || $('quickGameDialog').open || $('archiveDialog').open || $('walletDialog').open || $('rules').open || $('streakDialog').open || $('restartDialog').open || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement || e.defaultPrevented) return
+  if(model?.kind==='maze'&&model.size&&!model.completed&&!stale&&!busy&&(!model.timed||!model.started||running)&&board.contains(e.target)){
+    const i=Number(e.target.closest('button[data-cell]')?.dataset.cell)
+    const directions={ArrowUp:[-model.size,1],ArrowRight:[1,2],ArrowDown:[model.size,4],ArrowLeft:[-1,8]}
+    const d=directions[e.key]
+    if(d&&Number.isInteger(i)){
+      e.preventDefault()
+      const to=i+d[0]
+      if(!(model.layout[i]&d[1])||to<0||to>=model.size**2||(d[1]===2&&i%model.size===model.size-1)||(d[1]===8&&i%model.size===0))return
+      if(e.shiftKey&&!e.altKey){mazeCommand('mazeDraw',{cells:[i,to]})}
+      else if(e.altKey&&!e.shiftKey){mazeCommand('mazeRemove',{mazeEdge:{from:Math.min(i,to),to:Math.max(i,to)}})}
+      selected=to;render();board.querySelector(`[data-cell="${to}"]`)?.focus();return
+    }
+  }
   if(!model?.usesNumberPad)return
   if(/^[1-9]$/.test(e.key)&&model.symbols.includes(Number(e.key))){e.preventDefault();move(Number(e.key))}
   else if(e.key==='Backspace'||e.key==='Delete'){e.preventDefault();move(null)}
 })
-function persistPaused() { if(model&&running&&!stale){stop();command('tick')} }
+function persistPaused() { cancelMazeStroke(); if(model&&running&&!stale){stop();command('tick')} }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)persistPaused()})
 window.addEventListener('pagehide',persistPaused)
 window.addEventListener('storage',e=>{

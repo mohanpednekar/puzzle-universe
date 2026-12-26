@@ -51,9 +51,10 @@ final class DevModeTests: XCTestCase {
             let wrapper = LeagueAttempt(scored: .init(weekly: attempt))
             XCTAssertTrue(state.startScoredAttempt(wrapper, today: friday, at: now.timeIntervalSince1970))
             var session = GameSession(puzzle: attempt.puzzle, leagueAttempt: wrapper)
-            for cell in 0..<attempt.puzzle.cellCount where attempt.puzzle.givens[cell] == nil {
+            if attempt.puzzle.kind == .maze { session.drawMaze(MazePath.solution(in: attempt.puzzle)) }
+            else { for cell in 0..<attempt.puzzle.cellCount where attempt.puzzle.givens[cell] == nil {
                 session.set(cell, to: attempt.puzzle.solution[cell])
-            }
+            } }
             XCTAssertTrue(session.completed)
             XCTAssertTrue(state.recordScoredSolve(session, today: friday, at: now.addingTimeInterval(120).timeIntervalSince1970))
         }
@@ -103,9 +104,10 @@ final class DevModeTests: XCTestCase {
         var session = GameSession(puzzle: puzzle, leagueAttempt: attempt)
         XCTAssertFalse(store.recordLeagueSolve(session))
         XCTAssertFalse(store.league.hasJoined)
-        for cell in 0..<puzzle.cellCount where puzzle.givens[cell] == nil {
+        if puzzle.kind == .maze { session.drawMaze(MazePath.solution(in: puzzle)) }
+        else { for cell in 0..<puzzle.cellCount where puzzle.givens[cell] == nil {
             session.set(cell, to: puzzle.solution[cell])
-        }
+        } }
         XCTAssertTrue(session.completed)
         XCTAssertTrue(store.recordLeagueSolve(session))
         XCTAssertTrue(store.league.hasJoined)
@@ -215,7 +217,8 @@ final class DevModeTests: XCTestCase {
             XCTAssertTrue(store.startLeagueAttempt(attempt))
             let puzzle = LeagueRound.puzzle(for: attempt)
             var session = GameSession(puzzle: puzzle, leagueAttempt: attempt)
-            for cell in 0..<puzzle.cellCount where puzzle.givens[cell] == nil { session.set(cell, to: puzzle.solution[cell]) }
+            if puzzle.kind == .maze { session.drawMaze(MazePath.solution(in: puzzle)) }
+            else { for cell in 0..<puzzle.cellCount where puzzle.givens[cell] == nil { session.set(cell, to: puzzle.solution[cell]) } }
             XCTAssertTrue(session.completed)
             XCTAssertTrue(store.recordLeagueSolve(session))
             XCTAssertEqual(store.tokensNow.stored, 0)

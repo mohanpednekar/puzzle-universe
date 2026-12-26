@@ -150,7 +150,8 @@ public enum PuzzleKind: String, Codable, CaseIterable, Sendable, Identifiable {
         case .maze:
             [
                 "Draw the path from the entrance on the left edge to the exit on the right.",
-                "Tap a cell to add it to your path or take it off, or drag to draw through several.",
+                "Swipe through open corridors to draw; tap a drawn edge to remove it. Retracing does nothing.",
+                "With a keyboard, use Shift + arrow to Draw or Option/Alt + arrow to Remove.",
                 "The path can't pass through walls, and there is exactly one way through.",
             ]
         case .pegSolitaire:

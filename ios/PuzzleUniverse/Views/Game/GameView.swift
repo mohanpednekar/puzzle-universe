@@ -401,7 +401,11 @@ struct GameView: View {
 
     private func bottomTools(_ session: GameSession, columns: Int) -> some View {
         VStack(spacing: 12) {
-            if model.isCanonical && model.onlineActionRejected {
+            if model.isCanonical && model.mazeStrokeTimedOut {
+                Text("Stroke not saved. Draw in shorter strokes to keep your online clock synced.")
+                    .font(.caption).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("maze-stroke-timeout")
+            } else if model.isCanonical && model.onlineActionRejected {
                 Text("Action not completed. Check your available Photons or try another move.")
                     .font(.caption).multilineTextAlignment(.center)
                     .accessibilityIdentifier("canonical-action-rejected")
@@ -752,7 +756,14 @@ struct GameView: View {
         PuzzleBoard(session: session, selected: model.selected,
                     conflicts: store.settings.highlightConflicts ? model.conflicts : [], hintCells: model.hintCells,
                     highlightPeers: store.settings.highlightPeers, showRuleColors: store.settings.highlightConflicts,
-                    onTap: { model.tap($0) }, onPaint: { model.paint($0, isFirst: $1) }, onPaintEnd: { model.endPaint() })
+                    onTap: { model.tap($0) }, onPaint: { model.paint($0, isFirst: $1) }, onPaintEnd: { model.endPaint() }, mazeGestureVersion: model.mazeGestureVersion,
+                    mazeLocked: model.isLocked || !isRouteCurrent(),
+                    onMazeBegin: { isRouteCurrent() ? model.beginMazeGesture() : nil },
+                    onMazeCancel: { model.cancelMazeGesture($0) },
+                    onMaze: { action, duration, token in
+                        guard isRouteCurrent() else { model.cancelMazeGesture(token); return }
+                        model.mazeAction(action, gestureElapsed: duration, gesture: token)
+                    })
     }
 
     @ViewBuilder
@@ -832,7 +843,7 @@ struct GameView: View {
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.5))
             case .maze:
-                Text("Tap a cell to add it to your path, or drag to draw through several.")
+                Text("Swipe to draw. Tap a drawn edge to remove it." + (session.nextMazeRemovalPenaltySeconds > 0 ? " +\(session.nextMazeRemovalPenaltySeconds)s per edge" : ""))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
@@ -1060,11 +1071,13 @@ private struct CheckOfferAlert: ViewModifier {
     private var title: String {
         guard let found = model.checkOffer else { return "" }
         if moves { return "This can't be finished from here" }
+        if model.puzzle?.kind == .maze { return "\(found.count) wrong edge\(found.count == 1 ? "" : "s")" }
         return "\(found.count) mistake\(found.count == 1 ? "" : "s")"
     }
 
     private func message(_ found: CheckFinding) -> String {
         let cost = found.seconds == 0 ? "adds no time" : "adds \(found.seconds) second\(found.seconds == 1 ? "" : "s")"
+        if model.puzzle?.kind == .maze { return "Removing \(found.count == 1 ? "this edge" : "these edges") \(cost)." }
         if !model.isTimed { return moves ? "Stepping back \(found.count) move\(found.count == 1 ? "" : "s") is free here." : "Undoing \(found.count == 1 ? "it" : "them") is free here." }
         if moves { return "Stepping back \(found.count) move\(found.count == 1 ? "" : "s") \(cost)." }
         return "Undoing \(found.count == 1 ? "it" : "them") \(cost)."
@@ -1073,7 +1086,7 @@ private struct CheckOfferAlert: ViewModifier {
     func body(content: Content) -> some View {
         content.alert(title, isPresented: Binding(get: { model.checkOffer != nil }, set: { if !$0 { model.keepMistakes() } }),
                       presenting: model.checkOffer) { _ in
-            Button(moves ? "Step back" : "Undo") { model.takeBackMistakes() }
+            Button(moves ? "Step back" : model.puzzle?.kind == .maze ? "Remove" : "Undo") { model.takeBackMistakes() }
             Button("Leave it", role: .cancel) { model.keepMistakes() }
         } message: { found in
             Text(message(found))
@@ -1138,7 +1151,7 @@ struct RulesSheet: View {
                         }
                     }
                     if timed {
-                        Text("Undoing, erasing or overwriting your latest move is free. Going further back adds time: 1 second, then 2, and so on through the puzzle (more in higher leagues).")
+                        Text(kind == .maze ? "The first removed edge is free. Every further edge removed, including grouped Undo, adds 1 second, then 2, and so on (more in higher leagues)." : "Undoing, erasing or overwriting your latest move is free. Going further back adds time: 1 second, then 2, and so on through the puzzle (more in higher leagues).")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.6))
                             .fixedSize(horizontal: false, vertical: true)

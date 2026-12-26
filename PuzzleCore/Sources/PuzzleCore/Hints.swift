@@ -168,6 +168,11 @@ public enum Hints {
         let flagged = s.conflicts
         guard let cell = wrong.first(where: { flagged.contains($0) }) ?? wrong.first else { return nil }
         let r = cell / n
+        if p.kind == .maze {
+            return Hint(step: .mistake, area: around(cell, n: n), focus: [cell],
+                        look: "A drawn passage leads the wrong way here.",
+                        rule: "The highlighted passage is off the route. Tap its drawn edges to remove them.")
+        }
         let thing: String
         switch p.kind {
         case .sudoku, .futoshiki, .latinSquare, .magicSquare, .knightsTour, .skyscrapers, .kropki, .jigsawSudoku, .sumCages, .cageMath:
@@ -527,7 +532,7 @@ public enum Hints {
         let entrance = openings.first { $0 % n == 0 } ?? openings[0]
         let exit = openings.first { $0 != entrance } ?? openings[1]
         guard let route = Maze.route(from: entrance, to: exit, n: n, layout: layout),
-              let i = route.firstIndex(where: { s.entries[$0] != 1 }) else { return nil }
+              let i = route.indices.dropFirst().first(where: { !s.mazeEdges.contains(MazeEdge(route[$0 - 1], route[$0])) }) else { return nil }
         let last = i > 0 ? route[i - 1] : route[0]
         let cameFrom = i > 1 ? route[i - 2] : nil
         let next = route[i]

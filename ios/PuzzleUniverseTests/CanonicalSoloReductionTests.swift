@@ -59,6 +59,48 @@ final class CanonicalSoloReductionTests: XCTestCase {
     }
 
     @MainActor
+    func testMazeFirstStrokeRequiresBoundedMonotonicEvidenceAndRecordsElapsed() throws {
+        let attempt = UUID()
+        let start = try ProgressStore.reduceCanonicalSolo(snapshot: snapshot(),
+            command: .start(.new(.maze, .beginner), seed: 42), operationID: attempt, trustedDate: date)
+        let puzzle = start.session.puzzle
+        let command = CanonicalSoloCommand.board(id: puzzle.id, expectedAttempt: attempt,
+            action: .mazeDraw(cells: MazePath.solution(in: puzzle)))
+        XCTAssertThrowsError(try ProgressStore.reduceCanonicalSolo(snapshot: start.snapshot, command: command,
+            operationID: UUID(), trustedDate: date))
+        for duration in [0.0, 15.01] {
+            XCTAssertThrowsError(try ProgressStore.reduceCanonicalSolo(snapshot: start.snapshot, command: command,
+                operationID: UUID(), trustedDate: date, activeElapsed: duration, firstMazeStroke: true))
+        }
+        let solved = try ProgressStore.reduceCanonicalSolo(snapshot: start.snapshot, command: command,
+            operationID: UUID(), trustedDate: date, activeElapsed: 4.25, firstMazeStroke: true)
+        XCTAssertTrue(solved.session.completed)
+        XCTAssertEqual(solved.session.elapsed, 4.25)
+        XCTAssertTrue(solved.eventIDs.contains("solve:\(attempt.uuidString)"))
+        let original = try JSONDecoder().decode(SaveData.self, from: start.snapshot)
+        XCTAssertEqual(original.inProgress[puzzle.id]?.elapsed, 0)
+        XCTAssertThrowsError(try ProgressStore.reduceCanonicalSolo(snapshot: solved.snapshot, command: command,
+            operationID: UUID(), trustedDate: date, activeElapsed: 4.25, firstMazeStroke: true))
+    }
+
+    @MainActor
+    func testMazeFirstHintAndCheckKeepOrdinaryPaidRules() throws {
+        let attempt = UUID()
+        let start = try ProgressStore.reduceCanonicalSolo(snapshot: snapshot(),
+            command: .start(.new(.maze, .beginner), seed: 42), operationID: attempt, trustedDate: date)
+        let puzzle = start.session.puzzle
+        for action in [CanonicalBoardAction.hint, .check] {
+            let result = try ProgressStore.reduceCanonicalSolo(snapshot: start.snapshot,
+                command: .board(id: puzzle.id, expectedAttempt: attempt, action: action),
+                operationID: UUID(), trustedDate: date)
+            XCTAssertEqual(result.photonCost, 1)
+            XCTAssertEqual(result.session.mazeEdges, [])
+            XCTAssertEqual(result.session.elapsed, 0)
+            XCTAssertEqual(action == .hint ? result.session.hintsUsed : result.session.checksUsed, 1)
+        }
+    }
+
+    @MainActor
     func testHintDeepeningRequiresOneAcknowledgedPaidLookAndCannotRepeat() throws {
         let id = UUID()
         let start = try ProgressStore.reduceCanonicalSolo(snapshot: snapshot(photons: 2),

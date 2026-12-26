@@ -782,6 +782,80 @@ final class NavigationTourTests: XCTestCase {
     }
 
     @MainActor
+    func testMazeSwipesAndTapsUseLiteralEdges() throws {
+        // Pinned generated daily set; first two tiers are earned in the existing isolated test fixture.
+        let app = XCUIApplication()
+        app.launchArguments += ["-today", "2026-12-23", "-player-seed", "1",
+                                "-sample-dailies", "10", "-test-store", "-reset-test-store"]
+        app.launch()
+        app.openTab("Today")
+        let medium = app.buttons["daily-level-medium"]
+        XCTAssertTrue(medium.waitForExistence(timeout: 10) && medium.isHittable)
+        medium.tap()
+        let daily = app.buttons["daily-maze"]
+        XCTAssertTrue(daily.waitForExistence(timeout: 10) && daily.isHittable)
+        daily.tap()
+        let cells = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "maze-cell-"))
+        XCTAssertTrue(cells.firstMatch.waitForExistence(timeout: 30))
+        app.dismissFirstRules()
+        let n = 10
+        XCTAssertEqual(cells.count, n * n)
+        func cell(_ index: Int) -> XCUIElement { cells.matching(identifier: "maze-cell-\(index)").firstMatch }
+        let directions = [("north", -n), ("east", 1), ("south", n), ("west", -1)]
+        func opens(_ index: Int, _ direction: String) -> Bool {
+            guard let side = cell(index).label.components(separatedBy: "open to the ").last else { return false }
+            return side.contains(direction)
+        }
+        // A three-way junction has at least one straight-through pair. Choose it from
+        // the generated maze's accessible, on-screen corridors, not an injected board.
+        let joint = try XCTUnwrap((0..<n*n).first { i in
+            directions.filter { direction, offset in
+                (0..<n*n).contains(i + offset) && opens(i, direction)
+            }.count >= 3 && !cell(i).label.contains("entrance") && !cell(i).label.contains("exit")
+        })
+        let vertical = opens(joint,"north") && opens(joint,"south")
+        let a = joint + (vertical ? -n : -1), b = joint + (vertical ? n : 1)
+        let side = try XCTUnwrap(directions.first { direction,offset in
+            joint+offset != a && joint+offset != b && (0..<n*n).contains(joint+offset) && opens(joint,direction)
+        })
+        let c = joint+side.1
+        func center(_ index: Int) -> XCUICoordinate {
+            cell(index).coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.5))
+        }
+        func swipe(_ from: Int, _ to: Int) {
+            XCTAssertTrue(cell(from).isHittable && cell(to).isHittable)
+            center(from).press(forDuration: 0.1, thenDragTo: center(to))
+        }
+        func tapEdge(_ a: Int, _ b: Int) {
+            let p = cell(a).frame, q = cell(b).frame, window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: (p.midX+q.midX)/2-window.frame.minX,
+                                                                                  dy: (p.midY+q.midY)/2-window.frame.minY)).tap()
+        }
+        let undo = app.buttons["game-tool-undo"]
+        tapEdge(joint,c)
+        XCTAssertFalse(undo.isEnabled)
+        XCTAssertTrue(app.buttons["game-clock"].label.contains("0:00"))
+        swipe(a,b)
+        XCTAssertTrue(undo.isEnabled)
+        let drawn = cell(joint).label
+        XCTAssertTrue(drawn.contains("drawn " + (vertical ? "north, south" : "east, west")))
+        swipe(b,a)
+        XCTAssertEqual(cell(joint).label, drawn)
+        swipe(joint,c)
+        XCTAssertNotEqual(cell(joint).label, drawn)
+        tapEdge(joint,c)
+        XCTAssertEqual(cell(joint).label, drawn)
+        XCTAssertEqual(undo.label, "Undo")
+        undo.tap()
+        XCTAssertEqual(undo.label, "Undo, adds 1 second")
+        undo.tap()
+        XCTAssertEqual(cell(joint).label, drawn)
+        XCTAssertEqual(undo.label, "Undo, adds 5 seconds")
+        undo.tap()
+        XCTAssertTrue(cell(joint).label.contains("no drawn edges"))
+    }
+
+    @MainActor
     func testTokenStatusStaysVisibleAboveSoloBoard() {
         let app = XCUIApplication.onTestDay()
         app.launchArguments += ["-sample-dailies", "0", "-test-store", "-reset-test-store"]

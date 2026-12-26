@@ -462,28 +462,65 @@ final class GameHapticsTests: XCTestCase {
     }
 
     @MainActor
+    func testMazeGestureCannotCrossPauseSameSeedRestartOrSaveReplacement() async throws {
+        let (model, store, haptics) = try await makeGame(.new(.maze, .beginner), suite: "Maze-gesture-fence")
+        defer { model.stop() }
+        let puzzle = try XCTUnwrap(model.puzzle)
+        let route = MazePath.solution(in: puzzle)
+        let action = CanonicalBoardAction.mazeDraw(cells: Array(route.prefix(2)))
+        let paused = try XCTUnwrap(model.beginMazeGesture())
+        model.pause()
+        model.isPaused = false
+        model.mazeAction(action, gestureElapsed: 1, gesture: paused)
+        XCTAssertTrue(model.session?.mazeEdges.isEmpty == true)
+        XCTAssertFalse(model.clockRunning)
+        let restarted = try XCTUnwrap(model.beginMazeGesture())
+        model.restart()
+        XCTAssertEqual(model.puzzle?.id, puzzle.id)
+        model.mazeAction(action, gestureElapsed: 1, gesture: restarted)
+        XCTAssertTrue(model.session?.mazeEdges.isEmpty == true)
+        let cancelled = try XCTUnwrap(model.beginMazeGesture())
+        model.cancelMazeGesture(cancelled)
+        model.mazeAction(action, gestureElapsed: 1, gesture: cancelled)
+        XCTAssertTrue(model.session?.mazeEdges.isEmpty == true)
+        haptics.clear()
+        let accepted = try XCTUnwrap(model.beginMazeGesture())
+        model.mazeAction(action, gestureElapsed: 1, gesture: accepted)
+        XCTAssertEqual(model.session?.mazeEdges.count, 1)
+        XCTAssertEqual(model.session?.elapsed, 1)
+        let before = model.session
+        model.mazeAction(.mazeDraw(cells: Array(route.prefix(3))), gestureElapsed: 1, gesture: accepted)
+        XCTAssertEqual(model.session, before, "a consumed gesture cannot be replayed")
+        let replaced = try XCTUnwrap(model.beginMazeGesture())
+        store.replaceSave(with: SaveData())
+        model.mazeAction(.mazeDraw(cells: Array(route.prefix(3))), gesture: replaced)
+        XCTAssertEqual(model.session, before)
+    }
+
+    @MainActor
     func testMazePathIsPlacedClearedAndPainted() async throws {
         let (model, _, haptics) = try await makeGame(.new(.maze, .easy), suite: "GameHaptics-maze")
         defer { model.stop() }
         let puzzle = try XCTUnwrap(model.puzzle)
-        let path = (0..<puzzle.cellCount).filter { puzzle.solution[$0] == 1 && puzzle.givens[$0] == nil }
-        XCTAssertGreaterThan(path.count, 2)
-
-        model.tap(path[0])
-        model.tap(path[0])
-        XCTAssertEqual(haptics.events, [.place, .clear])
-
+        // Discover a genuine generated route from its visible open-side masks.
+        let start = try XCTUnwrap(puzzle.givens.indices.first { puzzle.givens[$0] != nil && $0 % puzzle.size == 0 })
+        let end = try XCTUnwrap(puzzle.givens.indices.first { puzzle.givens[$0] != nil && $0 != start })
+        var queue = [[start]], seen: Set<Int> = [start], path: [Int] = []
+        while !queue.isEmpty {
+            let route = queue.removeFirst(), cell = route.last!
+            if cell == end { path = route; break }
+            for next in MazePath.neighbors(of: cell, in: puzzle) where seen.insert(next).inserted { queue.append(route + [next]) }
+        }
+        XCTAssertGreaterThan(path.count, 3)
+        let edge = MazeEdge(path[0], path[1])
+        model.mazeAction(.mazeRemove(edge))
+        XCTAssertTrue(haptics.events.isEmpty)
+        model.mazeAction(.mazeDraw(cells: Array(path.prefix(2))))
+        model.mazeAction(.mazeDraw(cells: Array(path.prefix(2))))
+        model.mazeAction(.mazeRemove(edge))
+        XCTAssertEqual(haptics.events, [.paint, .clear])
         haptics.clear()
-        model.paint(path[0], isFirst: true)
-        model.paint(path[1], isFirst: false)
-        model.endPaint()
-        XCTAssertEqual(model.session?.entries[path[1]], 1)
-        XCTAssertEqual(haptics.events.count, 2)
-        XCTAssertTrue([HapticEvent.place, .conflict].contains(haptics.events[0]), "\(haptics.events)")
-        XCTAssertTrue([HapticEvent.paint, .conflict].contains(haptics.events[1]), "\(haptics.events)")
-
-        // Marking the rest of the route solves it, with one celebration.
-        for cell in path.dropFirst(2) { model.tap(cell) }
+        model.mazeAction(.mazeDraw(cells: path))
         XCTAssertEqual(model.session?.completed, true)
         XCTAssertEqual(haptics.events.filter { $0.spec.tier == .celebration }.count, 1)
         XCTAssertEqual(haptics.events.last?.spec.tier, .celebration)

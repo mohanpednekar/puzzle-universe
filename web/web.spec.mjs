@@ -241,7 +241,12 @@ for(const kind of families) test('playable family: '+kind,async({page},testInfo)
   const before=await cells.allTextContents()
   const enabled=board.locator('button:enabled')
   await expect(enabled.first()).toBeVisible()
-  await enabled.first().click()
+  if(kind==='maze'){
+    const {n,cells:grid}=await visibleGrid(page)
+    const from=grid.findIndex(c=>c.given&&c.col===0)
+    await mazeSwipe(page,board,[from,mazeNeighbours(grid,n,from)[0]])
+    await expect(board.locator('.maze-link:visible')).toHaveCount(2)
+  }else await enabled.first().click()
   if(['pegSolitaire','towerOfHanoi','waterJugs'].includes(kind)){
     if(!await page.getByRole('button',{name:/^Undo/}).isEnabled())await board.locator('button.destination:enabled').first().click()
   } else if(['sudoku','futoshiki','latinSquare','magicSquare','knightsTour','skyscrapers','kropki','jigsawSudoku','sumCages','cageMath'].includes(kind)) {
@@ -379,6 +384,76 @@ test('one real pointer drag paints a grouped nonogram stroke and one Undo remove
   await page.getByRole('button',{name:'Undo',exact:true}).click()
   await expect(board.locator('.filled')).toHaveCount(0)
 })
+function mazeNeighbours(cells,n,i){
+  const dest=[i>=n?i-n:null,i%n<n-1?i+1:null,i<n*(n-1)?i+n:null,i%n>0?i-1:null]
+  return dest.filter((j,k)=>j!=null&&cells[i].sides[k].includes('transparent'))
+}
+function mazeRoute(cells,n){
+  const start=cells.findIndex(c=>c.given&&c.col===0),end=cells.findIndex(c=>c.given&&c.col===n-1)
+  const queue=[[start]],seen=new Set([start])
+  for(const path of queue){
+    const i=path.at(-1);if(i===end)return path
+    for(const j of mazeNeighbours(cells,n,i))if(!seen.has(j)){seen.add(j);queue.push([...path,j])}
+  }
+  throw Error('No visible Maze route')
+}
+async function mazeCenter(board,i){
+  const rect=await board.locator('button[data-cell="'+i+'"]').boundingBox()
+  expect(rect).not.toBeNull()
+  return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}
+}
+async function mazeSwipe(page,board,path){
+  const points=await Promise.all(path.map(i=>mazeCenter(board,i)))
+  await page.mouse.move(points[0].x,points[0].y);await page.mouse.down()
+  for(const p of points.slice(1))await page.mouse.move(p.x,p.y,{steps:4})
+  await page.mouse.up()
+}
+test('Maze real strokes and taps use literal edges and actual removal penalties',async({page})=>{
+  await page.goto('/?seed=42');await readyAtlas(page);await startFree(page,'maze')
+  await page.getByRole('button',{name:'Got it'}).click()
+  const {board,n,cells}=await visibleGrid(page),undo=page.getByRole('button',{name:/^Undo/})
+  const j=cells.findIndex((_,i)=>mazeNeighbours(cells,n,i).length>=3)
+  const [a,b,c]=mazeNeighbours(cells,n,j)
+  const edge=(x,y)=>board.locator('[data-maze-edge="'+Math.min(x,y)+'-'+Math.max(x,y)+'"]:visible')
+  const x=await mazeCenter(board,j),y=await mazeCenter(board,c)
+  await page.mouse.click((x.x+y.x)/2,(x.y+y.y)/2)
+  await expect(undo).toBeDisabled();await expect(page.locator('#clock')).toHaveText('0:00')
+  const aa=await mazeCenter(board,a),bb=await mazeCenter(board,b)
+  await page.mouse.move(aa.x,aa.y);await page.mouse.down()
+  await page.mouse.move(x.x,x.y,{steps:4});await page.mouse.move(bb.x,bb.y,{steps:4})
+  await expect(board.locator('.maze-preview:visible')).toHaveCount(4)
+  await expect(undo).toBeDisabled();await expect(page.locator('#clock')).toHaveText('0:00')
+  await page.mouse.up()
+  await expect(board.locator('.maze-preview')).toHaveCount(0)
+  await expect(edge(a,j)).toHaveCount(2);await expect(edge(j,b)).toHaveCount(2)
+  await mazeSwipe(page,board,[b,j,a]);await expect(board.locator('.maze-link:visible')).toHaveCount(4)
+  await mazeSwipe(page,board,[a,j,c]);await expect(board.locator('.maze-link:visible')).toHaveCount(6)
+  await page.mouse.click((x.x+y.x)/2,(x.y+y.y)/2)
+  await expect(edge(j,c)).toHaveCount(0);await expect(undo).toHaveAccessibleName('Undo')
+  await undo.click();await expect(edge(j,c)).toHaveCount(2);await expect(undo).toHaveAccessibleName('Undo +1s')
+  await undo.click();await expect(edge(j,c)).toHaveCount(0);await expect(undo).toHaveAccessibleName('Undo +5s')
+  await undo.click();await expect(board.locator('.maze-link:visible')).toHaveCount(0)
+  await page.reload();await page.getByRole('button',{name:'Resume'}).click()
+  const start=mazeRoute(cells,n)[0],to=mazeNeighbours(cells,n,start)[0]
+  const first=board.locator('button[data-cell="'+start+'"]')
+  await first.focus();await first.press('Enter')
+  const direction=to-start===1?'east':to-start===-1?'west':to-start===n?'south':'north'
+  await page.getByRole('button',{name:'Draw '+direction,exact:true}).click()
+  await expect(edge(start,to)).toHaveCount(2)
+  await expect(undo).toHaveAccessibleName('Undo +4s')
+  // Pause from the real keyboard control while a pointer stroke is active; its
+  // old preview must not survive and release must not mutate the paused attempt.
+  await page.mouse.move(aa.x,aa.y);await page.mouse.down();await page.mouse.move(bb.x,bb.y,{steps:4})
+  const pause=page.getByRole('button',{name:'Pause',exact:true})
+  await pause.focus();await pause.press('Enter')
+  await page.mouse.up()
+  await expect(page.getByRole('button',{name:'Resume'})).toBeEnabled()
+  await expect(board.locator('.maze-preview')).toHaveCount(0)
+  await page.getByRole('button',{name:'Resume'}).click()
+  await expect(edge(start,to)).toHaveCount(2)
+  await expect(undo).toHaveAccessibleName('Undo +4s')
+})
+
 test('a selected peg can be deselected and another source selected before a legal move',async({page})=>{
   await page.goto('/?seed=42')
   await readyAtlas(page)
@@ -1039,7 +1114,13 @@ async function solveFromVisibleBoard(page){
       for(let i=0;i<solved.length;i++)if(solved[i]===piece)await cell(i).click()
     }return
   }
-  if(['nonogram','maze','queens','lightUp','loneNumbers'].includes(kind)){
+  if(kind==='maze'){
+    const path=mazeRoute(cells,n)
+    expect(path.length).toBeGreaterThan(1)
+    await mazeSwipe(page,board,path)
+    return
+  }
+  if(['nonogram','queens','lightUp','loneNumbers'].includes(kind)){
     for(let i=0;i<cells.length;i++)if(cells[i]&&!cells[i].given&&solved[i]===1)await cell(i).click()
     return
   }

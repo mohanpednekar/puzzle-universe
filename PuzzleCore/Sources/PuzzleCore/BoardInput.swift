@@ -36,7 +36,7 @@ public struct BoardInput: Equatable, Sendable {
             let target = paintMode == .fill ? 1 : 0
             return toggle(cell, to: target, on: s)
         case .maze:
-            return toggle(cell, to: 1, on: s)
+            return nil // Maze actions name an actual edge, not a cell.
         case .shapeFit, .mapColouring:
             return toggle(cell, to: brush, on: s)
         case .pegSolitaire:
@@ -78,10 +78,9 @@ public struct BoardInput: Equatable, Sendable {
     /// paints or erases.
     public mutating func paint(_ cell: Int, isFirst: Bool, on s: GameSession) -> CanonicalBoardAction? {
         guard !s.completed, s.entries.indices.contains(cell),
-              [.nonogram, .maze, .shapeFit].contains(s.puzzle.kind) else { return nil }
+              [.nonogram, .shapeFit].contains(s.puzzle.kind) else { return nil }
         let target: Int
         switch s.puzzle.kind {
-        case .maze: target = 1
         case .shapeFit: target = brush
         default: target = paintMode == .fill ? 1 : 0
         }
@@ -109,7 +108,7 @@ public extension CanonicalBoardAction {
     /// Friend play has no paid aids: only commands that move the board itself.
     var isPlainBoardMove: Bool {
         switch self {
-        case .set, .paint, .note, .move, .undo: true
+        case .set, .paint, .mazeDraw, .mazeRemove, .note, .move, .undo: true
         case .hint, .deepenHint, .check, .takeBackMistakes: false
         }
     }
@@ -124,7 +123,8 @@ public extension CanonicalBoardAction {
     var haptic: HapticEvent {
         switch self {
         case .set(_, let value): value == nil ? .clear : .place
-        case .paint: .paint
+        case .paint, .mazeDraw: .paint
+        case .mazeRemove: .clear
         case .note: .mark
         case .move: .move
         case .undo: .undo

@@ -113,6 +113,9 @@ struct WebReply: Encodable {
     let error: String?
     let size: Int
     let entries: [Int?]
+    let mazeEdges: [MazeEdge]
+    let mazeNoOp: Bool
+    let nextMazeRemovalPenalty: Int
     let givens: [Int?]
     let notes: [[Int]]
     let conflicts: [Int]
@@ -154,7 +157,7 @@ func unlocked(_ state: WebSave, _ kind: PuzzleKind, _ difficulty: Difficulty) ->
     Difficulty.allCases.filter { $0 < difficulty }.allSatisfy { cleared(state, kind).contains($0) }
 }
 func reply(_ state: WebSave, now: Date, error: String? = nil, hint: Hint? = nil, depth: HintDepth = .look,
-           adCredit: Int? = nil, selectedKind: PuzzleKind? = nil, profileRequest: WebCommand? = nil) -> String {
+           adCredit: Int? = nil, selectedKind: PuzzleKind? = nil, profileRequest: WebCommand? = nil, mazeNoOp: Bool = false) -> String {
     let s = state.session, b = state.bank.settled(at: now)
     let kind = s?.puzzle.kind ?? selectedKind ?? state.selectedKind ?? .sudoku
     let p = s?.puzzle
@@ -211,7 +214,8 @@ func reply(_ state: WebSave, now: Date, error: String? = nil, hint: Hint? = nil,
         magicConstant: p?.magicConstant, target: target,
         litCells: s.map { Rules.litCells(in: $0.puzzle, entries: $0.entries).sorted() } ?? [], legalMoves: s?.legalMoves ?? [], movesLeft: s?.movesLeft,
         save: try encode(state), error: error,
-        size: s?.puzzle.size ?? 0, entries: s?.entries ?? [], givens: s?.puzzle.givens ?? [],
+        size: s?.puzzle.size ?? 0, entries: s?.entries ?? [],
+        mazeEdges: (s?.mazeEdges ?? []).sorted { ($0.from, $0.to) < ($1.from, $1.to) }, mazeNoOp: mazeNoOp, nextMazeRemovalPenalty: s?.nextMazeRemovalPenaltySeconds ?? 0, givens: s?.puzzle.givens ?? [],
         notes: s?.notes.map { $0.sorted() } ?? [], conflicts: s?.conflicts.sorted() ?? [],
         completed: s?.completed ?? false, started: state.started, canUndo: s?.canUndo ?? false,
         puzzleID: s?.puzzle.id, difficulty: s?.puzzle.difficulty.rawValue,
@@ -257,6 +261,8 @@ struct WebCommand: Decodable {
     var cell: Int? = nil
     var cells: [Int]? = nil
     var gestureElapsed: Double? = nil
+    var mazePoints: [MazePoint]? = nil
+    var mazeEdge: MazeEdge? = nil
     var value: Int? = nil
     var elapsed: Double? = nil
     var cost: Int? = nil
@@ -312,7 +318,7 @@ func validSoloSession(_ s: GameSession) -> Bool {
         pair.0.map { $0 == pair.1 } ?? validValues(pair.1)
     } && s.notes.allSatisfy(validNotes)
         && s.history.count <= 100_000 && s.history.allSatisfy { (0...1_000_000).contains($0.group) && (0..<p.cellCount).contains($0.cell) && p.givens[$0.cell] == nil && validValues($0.oldValue) && validNotes($0.oldNotes) }
-        && s.hintsUsed >= 0 && s.checksUsed >= 0 && s.elapsed.isFinite && s.elapsed >= 0
+        && s.hasValidMazeState && s.hintsUsed >= 0 && s.checksUsed >= 0 && s.elapsed.isFinite && s.elapsed >= 0
 }
 
 @JS func sudokuCommand(_ saved: String, _ command: String, _ timestamp: Double) -> String {
@@ -673,7 +679,7 @@ func validSoloSession(_ s: GameSession) -> Bool {
     switch c.type {
     case "tick": break
     case "set", "note":
-        guard !session.puzzle.kind.isMoveBased, let cell = c.cell, session.entries.indices.contains(cell),
+        guard session.puzzle.kind != .maze, !session.puzzle.kind.isMoveBased, let cell = c.cell, session.entries.indices.contains(cell),
               c.value.map({ session.puzzle.symbols.contains($0) }) ?? true else { return reply(state, now: now, error: "Invalid cell") }
         let changed: Bool
         if c.type == "set" && session.puzzle.kind == .mapColouring { changed = session.setRegion(of: cell, to: c.value) }
@@ -682,7 +688,7 @@ func validSoloSession(_ s: GameSession) -> Bool {
         else { changed = false }
         if changed { state.started = true }
     case "paint":
-        guard [.nonogram, .maze, .shapeFit].contains(session.puzzle.kind), let cells = c.cells,
+        guard [.nonogram, .shapeFit].contains(session.puzzle.kind), let cells = c.cells,
               !cells.isEmpty, cells.count <= session.puzzle.cellCount else {
             return reply(state, now: now, error: "Invalid stroke")
         }
@@ -692,10 +698,42 @@ func validSoloSession(_ s: GameSession) -> Bool {
         do { session = try CanonicalBoardAction.paint(cells: cells, value: c.value).replay(on: session, admittedLeague: session.leagueAttempt != nil) }
         catch { return reply(state, now: now, error: "Invalid stroke") }
         state.started = true
+    case "mazeStroke", "mazeTap", "mazeDraw", "mazeRemove":
+        guard session.puzzle.kind == .maze else { return reply(state, now: now, error: "Invalid Maze action") }
+        let action: CanonicalBoardAction
+        switch c.type {
+        case "mazeStroke":
+            guard let points = c.mazePoints else { return reply(state, now: now, error: "Invalid Maze stroke") }
+            action = .mazeDraw(cells: MazePath.trace(points, in: session.puzzle))
+        case "mazeTap":
+            guard let point = c.mazePoints?.first,
+                  let edge = MazePath.edge(at: point, drawn: session.mazeEdges, in: session.puzzle) else {
+                return reply(state, now: now, mazeNoOp: true)
+            }
+            action = .mazeRemove(edge)
+        case "mazeDraw":
+            guard let cells = c.cells, cells.count == 2 else { return reply(state, now: now, error: "Invalid Maze direction") }
+            action = .mazeDraw(cells: cells)
+        default:
+            guard let edge = c.mazeEdge else { return reply(state, now: now, error: "Invalid Maze edge") }
+            action = .mazeRemove(edge)
+        }
+        guard let next = try? action.replay(on: session, admittedLeague: session.leagueAttempt != nil) else {
+            return reply(state, now: now, mazeNoOp: true)
+        }
+        session = next
+        if session.leagueAttempt == nil, session.isTimed, !state.started, let t = c.gestureElapsed, t.isFinite {
+            session.elapsed = max(0, min(t, 31_536_000))
+        }
+        state.hintEntries = nil; state.hintDepth = nil
+        state.started = true
     case "move":
         guard let from = c.cell, let to = c.to, session.legalMoves.contains(PuzzleMove(from: from, to: to)) else { return reply(state, now: now, error: "Invalid move") }
         if session.make(PuzzleMove(from: from, to: to)) { state.started = true }
-    case "undo": _ = session.undo()
+    case "undo":
+        if session.undo() != nil && session.puzzle.kind == .maze {
+            state.hintEntries = nil; state.hintDepth = nil
+        }
     case "hint":
         guard session.leagueAttempt == nil else { return reply(state, now: now, error: "Hints are unavailable in League practice") }
         guard let next = session.nextHint else { return reply(state, now: now, error: "No hint available") }
@@ -788,4 +826,19 @@ func validSoloSession(_ s: GameSession) -> Bool {
 #else
     "logiverse.web.v1"
 #endif
+}
+
+
+/// Pure visual preview: no save decoding, game mutation, timer, history, or receipt.
+private struct WebMazeTrace: Decodable {
+    let size: Int
+    let layout: [Int]
+    let points: [MazePoint]
+}
+
+@JS func mazeTracePreview(_ request: String) -> String {
+    guard let input = try? JSONDecoder().decode(WebMazeTrace.self, from: Data(request.utf8)) else { return "[]" }
+    let path = MazePath.trace(input.points, size: input.size, layout: input.layout)
+    let edges = Set(zip(path, path.dropFirst()).map { MazeEdge($0.0, $0.1) })
+    return (try? encode(edges.sorted { ($0.from, $0.to) < ($1.from, $1.to) })) ?? "[]"
 }

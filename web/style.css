@@ -397,3 +397,15 @@ main.playing #streakButton{min-height:32px;min-width:40px;font-size:.7rem;paddin
  #quickGameDialog{position:fixed;top:auto;bottom:0;margin:0 auto max(6px,env(safe-area-inset-bottom));max-height:78dvh;border-radius:28px}
  #freePlayDialog{max-height:90dvh}
 }
+
+/* Literal Maze links: each half joins its neighbour only when that exact edge exists. */
+#board[data-kind=maze] .cell{position:relative;overflow:visible}
+#board[data-kind=maze] .maze-link{position:absolute;pointer-events:none;background:var(--accent);border-radius:0;z-index:1}
+#board[data-kind=maze] .maze-link.east,#board[data-kind=maze] .maze-link.west{height:28%;width:55%;top:36%}
+#board[data-kind=maze] .maze-link.east{left:50%}
+#board[data-kind=maze] .maze-link.west{right:50%}
+#board[data-kind=maze] .maze-link.north,#board[data-kind=maze] .maze-link.south{width:28%;height:55%;left:36%}
+#board[data-kind=maze] .maze-link.north{bottom:50%}
+#board[data-kind=maze] .maze-link.south{top:50%}
+#board[data-kind=maze] .value{position:relative;z-index:2;pointer-events:none}
+#board[data-kind=maze] .maze-preview{opacity:.65}

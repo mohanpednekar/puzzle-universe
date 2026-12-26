@@ -12,6 +12,11 @@ struct PuzzleBoard: View {
     var onTap: (Int) -> Void = { _ in }
     var onPaint: (Int, Bool) -> Void = { _, _ in }
     var onPaintEnd: () -> Void = {}
+    var mazeGestureVersion: UUID? = nil
+    var mazeLocked = false
+    var onMazeBegin: () -> UUID? = { UUID() }
+    var onMazeCancel: (UUID) -> Void = { _ in }
+    var onMaze: (CanonicalBoardAction, TimeInterval, UUID) -> Void = { _, _, _ in }
 
     var body: some View {
         switch session.puzzle.kind {
@@ -34,7 +39,9 @@ struct PuzzleBoard: View {
             NonogramBoard(session: session, conflicts: conflicts, selected: selected, hintCells: hintCells,
                           onPaint: onPaint, onEnd: onPaintEnd)
         case .maze:
-            MazeBoard(session: session, conflicts: conflicts, hintCells: hintCells, onPaint: onPaint, onEnd: onPaintEnd)
+            MazeBoard(session: session, conflicts: conflicts, hintCells: hintCells,
+                      gestureVersion: mazeGestureVersion, locked: mazeLocked, onBegin: onMazeBegin,
+                      onCancel: onMazeCancel, onAction: onMaze)
         case .shapeFit:
             ShapeFitBoard(session: session, conflicts: conflicts, hintCells: hintCells, onPaint: onPaint, onEnd: onPaintEnd)
         case .pegSolitaire:

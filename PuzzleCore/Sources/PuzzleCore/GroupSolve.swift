@@ -109,7 +109,7 @@ public struct GroupSolve: Sendable {
             guard order.contains(me), order.count <= 64, !isSynced || outranks || number >= sequence,
                   board.puzzle == session.puzzle,
                   board.entries.count == session.puzzle.cellCount,
-                  board.notes.count == session.puzzle.cellCount,
+                  board.notes.count == session.puzzle.cellCount, board.hasValidMazeState,
                   board.history.allSatisfy({ board.entries.indices.contains($0.cell) }),
                   board.elapsed.isFinite, board.elapsed >= 0, board.leagueAttempt == nil else { return [] }
             session = board

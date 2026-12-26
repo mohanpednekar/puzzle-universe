@@ -85,7 +85,8 @@ final class WeeklyLeagueTests: XCTestCase {
     private func solve(_ attempt: WeeklyLeagueAttempt) -> GameSession {
         let puzzle = attempt.puzzle
         var session = GameSession(puzzle: puzzle, leagueAttempt: .init(scored: .init(weekly: attempt)))
-        if puzzle.kind.isMoveBased {
+        if puzzle.kind == .maze { session.drawMaze(MazePath.solution(in: puzzle)) }
+        else if puzzle.kind.isMoveBased {
             while !session.completed, let move = MoveRules.nextMove(in: puzzle, entries: session.entries, movesMade: session.movesMade) {
                 session.make(move)
             }

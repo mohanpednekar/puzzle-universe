@@ -56,13 +56,21 @@ final class GameModel: SaveWriter {
     private let store: ProgressStore
     @ObservationIgnored private let authority: CanonicalSoloAuthority?
     @ObservationIgnored private let canonicalPayment: AttemptPayment
-    private(set) var onlinePending = false
-    private(set) var onlineFailure = false
+    private(set) var onlinePending = false {
+        didSet { if onlinePending && mazeGestureID != nil { invalidateMazeGesture() } }
+    }
+    private(set) var onlineFailure = false {
+        didSet { if onlineFailure { invalidateMazeGesture() } }
+    }
     private(set) var onlineActionRejected = false
+    private(set) var mazeStrokeTimedOut = false
     var isCanonical: Bool { authority != nil }
     var onlineLocked: Bool { authority.map { !$0.mayMutate } ?? false }
     @ObservationIgnored private var canonicalPaintCells: [Int] = []
     @ObservationIgnored private var canonicalPaintValue: Int?
+    @ObservationIgnored private var mazeGestureID: UUID?
+    @ObservationIgnored private var queuedMazeToken: UUID?
+    private(set) var mazeGestureVersion = UUID()
 
     private(set) var session: GameSession?
     private(set) var conflicts: Set<Int> = []
@@ -78,6 +86,7 @@ final class GameModel: SaveWriter {
     var isPaused = false {
         didSet {
             if isPaused {
+                invalidateMazeGesture()
                 settlingConflict?.cancel()
                 stepping = nil
             }
@@ -239,6 +248,7 @@ final class GameModel: SaveWriter {
     /// A completed prior occurrence never accepts another board action, even
     /// if the game remained open without another foreground event.
     private func closeWeeklyAttempt() {
+        invalidateMazeGesture()
         weeklyAttemptClosed = true
         clockRunning = false
         timerTask?.cancel()
@@ -384,6 +394,8 @@ final class GameModel: SaveWriter {
     }
 
     private func begin(_ original: GameSession, isNew: Bool) {
+        mazeStrokeTimedOut = false
+        invalidateMazeGesture()
         var s = original
         s.identifyLegacyUndoLeague(store.league.league)
         // Asked before a friend's hint is counted, which alone never starts a clock.
@@ -497,6 +509,7 @@ final class GameModel: SaveWriter {
     }
 
     func suspend() {
+        invalidateMazeGesture()
         if isCanonical {
             // CanonicalOnlineHost owns scene handoff/release. Stop visible input/timer
             // immediately without racing its checkpoint transaction.
@@ -519,6 +532,7 @@ final class GameModel: SaveWriter {
     }
 
     func stop() {
+        invalidateMazeGesture()
         timerTask?.cancel()
         timerTask = nil
         if let authority {
@@ -538,6 +552,7 @@ final class GameModel: SaveWriter {
     private func publishCanonical() throws {
         guard let authority, let acknowledged = authority.confirmed,
               let confirmedSession = authority.admittedSession else { throw CanonicalSyncError.missingState }
+        invalidateMazeGesture()
         let previous = session
         let previousAchievements = store.achievements
         let pendingJourneyCompletion = confirmedSession.completed && previous?.completed != true && confirmedSession.packLevel.map { Expedition.isExpedition($0.packID) } == true
@@ -564,7 +579,7 @@ final class GameModel: SaveWriter {
             leagueWallSeconds = confirmedSession.elapsed
             if confirmedSession.completed { leagueSolveCounted = true }
         }
-        if previous?.entries != confirmedSession.entries { shownHint = nil }
+        if previous?.entries != confirmedSession.entries || previous?.mazeEdges != confirmedSession.mazeEdges { shownHint = nil }
         onlineFailure = false
         if confirmedSession.completed, previous?.completed != true {
             isNewBest = confirmedSession.isTimed && confirmedSession.hintsUsed == 0 &&
@@ -596,17 +611,27 @@ final class GameModel: SaveWriter {
 
     /// The synchronous flag is set before creating the task: a second tap in the same frame
     /// cannot queue a duplicate paid action behind the first one.
-    private func submitCanonical(_ action: CanonicalBoardAction, feedback event: HapticEvent? = nil) {
-        guard let authority, !onlinePending, !onlineFailure, authority.mayMutate else { return }
+    private func submitCanonical(_ action: CanonicalBoardAction, feedback event: HapticEvent? = nil, mazeToken: UUID? = nil) {
+        guard let authority, !onlinePending, !onlineFailure, authority.mayMutate else {
+            if let mazeToken { self.authority?.cancelMazeGesture(mazeToken) }
+            return
+        }
+        queuedMazeToken = mazeToken
         onlinePending = true
         onlineActionRejected = false
         Task { [weak self] in
             guard let self else { return }
-            defer { self.onlinePending = false }
+            defer { self.onlinePending = false; self.queuedMazeToken = nil }
+            guard mazeToken == nil || self.queuedMazeToken == mazeToken else { return }
             do {
-                try await authority.play(action)
+                try await authority.play(action, mazeToken: mazeToken)
+                self.queuedMazeToken = nil
                 try self.publishCanonical()
                 if self.session?.completed == false, let event { self.feedback(event) }
+                switch action {
+                case .mazeDraw, .mazeRemove: self.shownHint = nil
+                default: break
+                }
                 if action == .check {
                     self.checkOffer = self.session?.checkFinding
                     self.feedback(self.checkOffer == nil ? .checkClean : .conflict)
@@ -650,6 +675,14 @@ final class GameModel: SaveWriter {
                 // Keep the five-second authority checkpoint, not a cloud
                 // write per visual tick. No missed haptics are replayed.
                 guard preview >= 5 else { continue }
+                // Do not destroy a valid grouped stroke merely because it crosses
+                // a normal five-second checkpoint. Only the authority can decide
+                // whether this exact gesture still fits its strict time budget.
+                if let token = self.mazeGestureID {
+                    if authority.mazeCheckpointDisposition(token) == .deferWhileDrawing { continue }
+                    self.invalidateMazeGesture()
+                    self.mazeStrokeTimedOut = true
+                }
                 self.onlinePending = true
                 do {
                     try await authority.checkpoint(pausing: false)
@@ -680,6 +713,8 @@ final class GameModel: SaveWriter {
     }
 
     func restartCanonical() {
+        mazeStrokeTimedOut = false
+        invalidateMazeGesture()
         guard let authority, !onlinePending, !onlineFailure, authority.mayMutate else { return }
         onlinePending = true
         Task { [weak self] in
@@ -716,9 +751,7 @@ final class GameModel: SaveWriter {
             let value: Int? = s.entries[cell] == target ? nil : target
             apply(&s, cell: cell) { $0.set(cell, to: value) }
         case .maze:
-            selected = cell
-            let value: Int? = s.entries[cell] == 1 ? nil : 1
-            apply(&s, cell: cell) { $0.set(cell, to: value) }
+            return // MazeBoard identifies the actual edge; a cell tap is not an edit.
         case .shapeFit:
             selected = cell
             let value: Int? = s.entries[cell] == brush ? nil : brush
@@ -794,18 +827,77 @@ final class GameModel: SaveWriter {
         feedback(.toggle)
     }
 
-    /// The value a drag stroke paints: nonograms follow the paint mode, mazes mark the path.
+    /// A model-owned one-shot gesture token fences same-seed restarts, the route,
+    /// save, current board and (online) the authority's acknowledged attempt.
+    func beginMazeGesture() -> UUID? {
+        guard ownsSave, !isLocked, let session, session.puzzle.kind == .maze, !session.completed else { return nil }
+        if let previous = mazeGestureID { cancelMazeGesture(previous) }
+        let token = UUID()
+        guard !isCanonical || authority?.beginMazeGesture(token) == true else { return nil }
+        mazeStrokeTimedOut = false
+        mazeGestureID = token
+        return token
+    }
+
+    func cancelMazeGesture(_ token: UUID) {
+        guard mazeGestureID == token else { return }
+        mazeGestureID = nil
+        authority?.cancelMazeGesture(token)
+    }
+
+    private func invalidateMazeGesture() {
+        if let token = mazeGestureID { authority?.cancelMazeGesture(token) }
+        if let token = queuedMazeToken { authority?.cancelMazeGesture(token) }
+        mazeGestureID = nil; queuedMazeToken = nil
+        if session?.puzzle.kind == .maze { mazeGestureVersion = UUID() }
+    }
+
+    /// The literal Maze command is shared by touch, accessibility and canonical authority.
+    func mazeAction(_ action: CanonicalBoardAction, gestureElapsed: TimeInterval = 0, gesture: UUID? = nil) {
+        // Every actual view input carries the token captured at gesture begin.
+        // A direct model action (keyboard test/one edge) begins and ends synchronously.
+        guard !isCanonical || gesture != nil else { return }
+        guard let token = gesture ?? beginMazeGesture(), mazeGestureID == token else { return }
+        mazeGestureID = nil
+        guard ownsSave, let before = session, before.puzzle.kind == .maze, !isLocked else {
+            authority?.cancelMazeGesture(token); return
+        }
+        switch action {
+        case .mazeDraw, .mazeRemove: break
+        default: authority?.cancelMazeGesture(token); return
+        }
+        guard var next = try? action.replay(on: before, admittedLeague: before.leagueAttempt != nil) else {
+            authority?.cancelMazeGesture(token); return
+        }
+        if isCanonical { submitCanonical(action, feedback: action.haptic, mazeToken: token); return }
+        // A first committed stroke counts its actual local monotonic duration,
+        // rather than allowing a whole route to be drafted outside the timer.
+        // An unchanged or cancelled stroke never reaches this point. League uses
+        // its own admitted wall clock; Expedition has no timer at all.
+        if next.isTimed, next.leagueAttempt == nil, !ClockStart.isRunning(before), gestureElapsed.isFinite {
+            next.elapsed = max(0, gestureElapsed)
+        }
+        shownHint = nil
+        commit(next)
+        guard session?.mazeEdges == next.mazeEdges else { return } // Expired or replaced while committing.
+        if ownsSave && !next.completed { store.save(next); store.flush() }
+        if !next.completed {
+            let conflict = store.settings.highlightConflicts && !next.conflicts.subtracting(before.conflicts).isEmpty
+            feedback(strongestOf: [action.haptic] + (conflict ? [.conflict] : []))
+        }
+    }
+
+    /// The value a drag stroke paints: nonograms follow the paint mode.
     private var strokeTarget: Int {
         switch session?.puzzle.kind {
-        case .maze: return 1
         case .shapeFit: return brush
         default: return paintMode == .fill ? 1 : 0
         }
     }
 
-    /// Nonogram, maze and shape-fit drag-painting: the first cell decides whether the stroke paints or erases.
+    /// Nonogram and shape-fit drag-painting: the first cell decides whether the stroke paints or erases.
     func paint(_ cell: Int, isFirst: Bool) {
-        guard var s = session, !s.completed, !isLocked, [.nonogram, .maze, .shapeFit].contains(s.puzzle.kind) else { return }
+        guard var s = session, !s.completed, !isLocked, [.nonogram, .shapeFit].contains(s.puzzle.kind) else { return }
         let target = strokeTarget
         if isCanonical {
             if isFirst { canonicalPaintCells = []; canonicalPaintValue = s.entries[cell] == target ? nil : target }
@@ -862,6 +954,7 @@ final class GameModel: SaveWriter {
     var erasePenaltySeconds: Int { selected.flatMap { session?.editPenaltySeconds($0, to: nil) } ?? 0 }
 
     func undo() {
+        invalidateMazeGesture()
         if isCanonical { submitCanonical(.undo, feedback: .undo); return }
         guard var s = session, !isLocked else { return }
         if let cell = s.undo() {
@@ -879,6 +972,7 @@ final class GameModel: SaveWriter {
     /// Hints point the way without solving: the first tap shows where to look, the second names
     /// the rule that applies there. Neither fills a cell or makes a move. Each tap counts as a hint.
     func hint() {
+        invalidateMazeGesture()
         if isCanonical {
             guard hintsAllowed, !isLocked, let session, !session.completed, !hintFullyOpen else { return }
             if canonicalHintAlreadyPaid {
@@ -920,6 +1014,7 @@ final class GameModel: SaveWriter {
     /// on the board.
     @discardableResult
     func check() -> CheckFinding? {
+        invalidateMazeGesture()
         if isCanonical { submitCanonical(.check); return nil }
         guard checkAllowed, var s = session, !s.completed, countdown == nil else { return nil }
         let found = s.check()
@@ -1015,6 +1110,7 @@ final class GameModel: SaveWriter {
     var canRestart: Bool { league == nil && !clockStart.isCompetitive }
 
     func restart(preservePaid: Bool = false) {
+        invalidateMazeGesture()
         if isCanonical { restartCanonical(); return }
         guard canRestart, let p = session?.puzzle else { return }
         feedback(.destructive)
@@ -1128,6 +1224,7 @@ final class GameModel: SaveWriter {
             guard ownsSave, store.recordLeagueSolve(s) else { closeWeeklyAttempt(); return }
             leagueSolveCounted = true
         }
+        if session?.mazeEdges != s.mazeEdges { shownHint = nil }
         session = s
         conflicts = s.conflicts
         if let shown = shownHint, shown.entries != s.entries { shownHint = nil }
