@@ -813,6 +813,8 @@ struct LeagueCountdownWindow: Equatable, Sendable {
 /// are available on tap, with the same target size as the Photon control.
 struct LeagueCountdownPill: View {
     @Environment(ProgressStore.self) private var store
+    @Environment(\.timeZone) private var timeZone
+    @Environment(\.locale) private var locale
     @State private var showDeadline = false
     let start: Date
     let end: Date
@@ -820,8 +822,18 @@ struct LeagueCountdownPill: View {
     var targetWidth: CGFloat? = nil
     var targetHeight: CGFloat = 44
 
+    private var localDeadline: String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.dateStyle = .full
+        formatter.timeStyle = .short
+        return formatter.string(from: end)
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { _ in
+            let _ = store.clockRevision
             let fraction = max(0, min(1, end.timeIntervalSince(store.now()) / max(1, end.timeIntervalSince(start))))
             Button { showDeadline = true } label: {
                 HStack(spacing: 6) {
@@ -840,14 +852,14 @@ struct LeagueCountdownPill: View {
             }
             .buttonStyle(PressableStyle())
             .accessibilityLabel("League deadline")
-            .accessibilityValue(end.formatted(date: .complete, time: .shortened))
+            .accessibilityValue(localDeadline)
             .accessibilityIdentifier("league-deadline")
         }
         .popover(isPresented: $showDeadline) {
             VStack(spacing: 12) {
                 Image(systemName: "trophy.fill").font(.title2).foregroundStyle(Theme.hint)
                 Text("League week closes").font(.headline)
-                Text(end.formatted(date: .complete, time: .shortened))
+                Text(localDeadline)
                     .multilineTextAlignment(.center).font(.subheadline.monospacedDigit())
                 Button("Done") { showDeadline = false }.frame(minHeight: 44)
             }

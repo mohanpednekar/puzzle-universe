@@ -276,6 +276,9 @@ final class NavigationTourTests: XCTestCase {
         app.goBack()
         let clock = app.descendants(matching: .any)["league-clock"]
         XCTAssertTrue(clock.waitForExistence(timeout: 10))
+        let activeSlot = app.buttons["league-slot-1"]
+        XCTAssertTrue(activeSlot.waitForExistence(timeout: 5))
+        XCTAssertTrue(activeSlot.label.contains("Open attempt"))
         XCTAssertFalse(app.buttons["league-score-open-1"].exists, "An open slot cannot be started again")
         let abandon = app.buttons["Abandon"]
         app.assertReachable(abandon, "Abandon the current attempt")

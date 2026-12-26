@@ -972,6 +972,36 @@ private struct ScoredLeagueScreen: View {
     }
 }
 
+/// An open retry is the primary state even when a previous best solve is
+/// present or the final permitted attempt has already debited the try bank.
+struct LeagueOrbitSlotAppearance {
+    let label: String
+    let badgeSymbol: String?
+    let isLit: Bool
+    let isSuccess: Bool
+
+    init(active: Bool, solved: Bool, released: Bool, exhausted: Bool) {
+        isLit = active || (released && !exhausted)
+        isSuccess = solved && !active
+        if active {
+            label = solved ? "Open attempt, prior solve recorded" : "Open attempt"
+            badgeSymbol = "timer.circle.fill"
+        } else if solved {
+            label = exhausted ? "Solved, no attempts remaining" : "Solved"
+            badgeSymbol = "checkmark.circle.fill"
+        } else if !released {
+            label = "Locked"
+            badgeSymbol = "lock.circle.fill"
+        } else if exhausted {
+            label = "Exhausted"
+            badgeSymbol = "minus.circle.fill"
+        } else {
+            label = "Released"
+            badgeSymbol = nil
+        }
+    }
+}
+
 /// Weekly tournament uses the same clockwise five-point layout as Daily,
 /// but an angular gold route, named weekday badges and an earned score body.
 private struct WeeklyLeagueOrbit: View {
@@ -1050,7 +1080,7 @@ private struct WeeklyLeagueOrbit: View {
         let solved = ledger.completedSlots.contains(slot.number)
         let active = ledger.openAttempt?.slot == slot
         let exhausted = ledger.remaining(for: slot, entry: entry) == 0
-        let label = active ? "Open attempt" : solved ? "Solved" : !released ? "Locked" : exhausted ? "Exhausted" : "Released"
+        let appearance = LeagueOrbitSlotAppearance(active: active, solved: solved, released: released, exhausted: exhausted)
         let date = slot.releaseInstant
         return Button { choose(slot.number) } label: {
             VStack(spacing: 3) {
@@ -1060,15 +1090,15 @@ private struct WeeklyLeagueOrbit: View {
                     .overlay(Capsule().strokeBorder(Theme.hint.opacity(0.85)))
                 ZStack(alignment: .bottomTrailing) {
                     PlanetBadge(kind: slot.family, size: compact ? min(44, width * 0.14) : 52)
-                        .saturation(released && !exhausted ? 1 : 0).opacity(released && !exhausted ? 1 : 0.6)
+                        .saturation(appearance.isLit ? 1 : 0).opacity(appearance.isLit ? 1 : 0.6)
                         .background {
                             if selected == slot.number {
                                 Circle().strokeBorder(Theme.hint, lineWidth: 2).padding(-3)
                             }
                         }
-                    if solved || active || !released || exhausted {
-                        Image(systemName: solved ? "checkmark.circle.fill" : active ? "timer.circle.fill" : exhausted ? "minus.circle.fill" : "lock.circle.fill")
-                            .font(.caption).foregroundStyle(solved ? Theme.lineDone : Theme.hint)
+                    if let badge = appearance.badgeSymbol {
+                        Image(systemName: badge)
+                            .font(.caption).foregroundStyle(appearance.isSuccess ? Theme.lineDone : Theme.hint)
                     }
                 }
                 Text(slot.family.displayName).font(.caption2.weight(.semibold))
@@ -1078,7 +1108,7 @@ private struct WeeklyLeagueOrbit: View {
             }
             .frame(width: compact ? width * 0.30 : nil).frame(minHeight: 44)
         }.buttonStyle(.plain)
-         .accessibilityLabel("\(slot.family.displayName), \(date.formatted(date: .abbreviated, time: .shortened)), \(label)")
+         .accessibilityLabel("\(slot.family.displayName), \(date.formatted(date: .abbreviated, time: .shortened)), \(appearance.label)")
          .accessibilityAddTraits(selected == slot.number ? .isSelected : [])
          .accessibilityIdentifier("league-slot-\(slot.number)")
     }

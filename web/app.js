@@ -457,7 +457,7 @@ function renderJourney(){
 function leagueArt(id){
   const ns='http://www.w3.org/2000/svg'
   const make=(tag,attributes={},parent)=>{const e=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attributes))e.setAttribute(key,String(value));if(parent)parent.append(e);return e}
-  const svg=make('svg',{viewBox:'-50 -50 100 100','aria-hidden':'true',focusable:'false'})
+  const svg=make('svg',{viewBox:'-50 -50 100 100','aria-hidden':'true',focusable:'false','data-league-id':id})
   const uid='league-art-'+(++levelArtID),defs=make('defs',{},svg)
   const gradient=(name,colors)=>{const g=make('radialGradient',{id:uid+name,cx:'.35',cy:'.32'},defs);colors.forEach(([color,offset,opacity=1])=>make('stop',{offset,'stop-color':color,'stop-opacity':opacity},g));return 'url(#'+uid+name+')'}
   const disc=(r,fill,cx=0,cy=0)=>make('circle',{cx,cy,r,fill},svg)
@@ -511,7 +511,8 @@ function renderPractice(){
   const l=p.leagues[current]
   $('practiceRules').replaceChildren(...[[l.slots,'Weekly puzzles'],[l.attempts,'Attempts per puzzle'],['×'+l.undoMultiplier,'Undo penalty'],['—','Hints / checks']].map(([value,label])=>metric(value,label)))
   const score=$('practiceScore')
-  score.replaceChildren(node('small','','This week '),node('strong','',p.weekScore.toFixed(2)),node('small','',' · Benchmark '+p.benchmark+' pts'))
+  const emblem=leagueArt(p.league);emblem.classList.add('league-score-art')
+  score.replaceChildren(emblem,node('small','','This week '),node('strong','',p.weekScore.toFixed(2)),node('small','',' · Benchmark '+p.benchmark+' pts'))
   $('practiceOrbit').dataset.league=String(p.league)
   const weekday=new Intl.DateTimeFormat(undefined,{weekday:'short'})
   $('practiceCards').replaceChildren(...p.challenges.map(c=>{
@@ -538,7 +539,19 @@ function renderPractice(){
     }
     metrics.append(count);detail.append(metrics)
     if(!c.released){detail.append(node('small','practice-status','Opens '+practiceLocalTime(c.releaseAt)))}
-    else if(c.active){detail.append(node('small','practice-status','Open attempt · Resume from saved puzzles'))}
+    else if(c.active){
+      // Read the exact existing resume key, never infer a new attempt from
+      // a family name or reference time. The engine validates resume again.
+      const parked=model.resume.filter(r=>{
+        const parts=r.id.split('|'),day=Date.parse(parts[1]+'T00:00:00Z')/1000
+        return parts.length===4&&parts[0]==='practice'&&Number(parts[2])===p.league&&Number(parts[3])===c.slot&&day>=p.startsAt&&day<p.closesAt
+      })
+      detail.append(node('small','practice-status',c.solved?'Open retry · Previous score recorded':'Open attempt · Clock running'))
+      if(parked.length===1){
+        const resume=card('Resume','Resume selected '+c.kind,()=>command('resume',{resumeID:parked[0].id}))
+        resume.className='practice-open';detail.append(resume)
+      }else detail.append(node('small','practice-status','Resume from saved puzzles'))
+    }
     else if(c.remaining===0){detail.append(node('small','practice-status','No attempts left'))}
     else{
       const action=card(c.solved||c.remaining<c.maximum?'Retry':'Open',`Practice ${c.kind}`,()=>command('startPractice',{league:p.league,slot:c.slot}),!c.available)
