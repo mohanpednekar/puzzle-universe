@@ -237,12 +237,22 @@ final class NavigationTourTests: XCTestCase {
         app.buttons["dev-panel-close"].tap()
         let total = app.descendants(matching: .any)["league-week-points"]
         XCTAssertTrue(total.waitForExistence(timeout: 10))
+        let first = app.buttons["league-slot-1"], second = app.buttons["league-slot-2"]
+        app.assertReachable(second, "Second weekly challenge")
+        second.tap()
+        XCTAssertTrue(second.isSelected)
+        XCTAssertFalse(app.buttons["league-score-open-1"].exists)
+        XCTAssertFalse(app.buttons["league-event-horizon"].exists)
+        app.assertReachable(first, "First weekly challenge")
+        first.tap()
+        XCTAssertTrue(first.isSelected)
+        attachScreenshot(app, "weekly-league-orbit")
         let open = app.buttons["league-score-open-1"]
         app.assertReachable(open, "First scored League puzzle")
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: open)
         wait(for: [ready], timeout: 30)
         XCTAssertTrue(app.descendants(matching: .any)["league-reference-1"].exists)
-        XCTAssertTrue(app.staticTexts["league-slot-remaining-1"].label.contains("5"), "First Asteroid entry starts with five attempts")
+        XCTAssertTrue(app.descendants(matching: .any)["league-slot-remaining-1"].label.contains("5"), "First Asteroid entry starts with five attempts")
         open.tap()
         let start = app.buttons["league-start"]
         XCTAssertTrue(start.waitForExistence(timeout: 30))
@@ -275,7 +285,7 @@ final class NavigationTourTests: XCTestCase {
         confirm.tap()
         let retry = app.buttons["league-score-open-1"]
         app.assertReachable(retry, "Retry after an abandoned attempt")
-        XCTAssertTrue(app.staticTexts["league-slot-remaining-1"].label.contains("4"), "Abandoning consumes exactly one attempt")
+        XCTAssertTrue(app.descendants(matching: .any)["league-slot-remaining-1"].label.contains("4"), "Abandoning consumes exactly one attempt")
 
         // The sandbox's explicit visual replay works in the weekly preview
         // too; it must not alter the real retry budget or weekly score.
@@ -337,7 +347,7 @@ final class NavigationTourTests: XCTestCase {
         XCTAssertTrue(total.waitForExistence(timeout: 5) && total.isHittable)
         XCTAssertEqual(total.label, scoreBefore)
         app.assertReachable(retry, "Retry budget after the preview flight")
-        XCTAssertTrue(app.staticTexts["league-slot-remaining-1"].label.contains("4"))
+        XCTAssertTrue(app.descendants(matching: .any)["league-slot-remaining-1"].label.contains("4"))
         // This suite relaunches the app without wiping the optional sandbox.
         // Leave the normal save active after the actual weekly assertions.
         XCTAssertTrue(dev.waitForExistence(timeout: 5) && dev.isHittable)
@@ -538,6 +548,17 @@ final class NavigationTourTests: XCTestCase {
         let current = app.buttons["league-ladder-4"], locked = app.buttons["league-ladder-8"]
         XCTAssertTrue(current.waitForExistence(timeout: 10))
         XCTAssertTrue(current.isHittable && current.isSelected)
+        let deadline = app.buttons["league-deadline"]
+        XCTAssertTrue(deadline.waitForExistence(timeout: 5) && deadline.isHittable)
+        deadline.tap()
+        XCTAssertTrue(app.staticTexts["League week closes"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        let next = app.buttons["league-next"]
+        XCTAssertTrue(next.isHittable)
+        for _ in 0..<6 {
+            if locked.exists && locked.isHittable { break }
+            next.tap()
+        }
         XCTAssertTrue(locked.isHittable && locked.label.contains("not yet reached"))
         let play = app.buttons["league-play"]
         XCTAssertTrue(play.waitForExistence(timeout: 5))
@@ -552,7 +573,11 @@ final class NavigationTourTests: XCTestCase {
         XCTAssertTrue(attempts.label.contains("1"))
         attachScreenshot(app, "league-rules-singularity")
         done.tap()
+        let returnCurrent = app.buttons["league-return-current"]
+        XCTAssertTrue(returnCurrent.waitForExistence(timeout: 5) && returnCurrent.isHittable)
+        returnCurrent.tap()
         XCTAssertTrue(current.waitForExistence(timeout: 5) && current.isSelected, "Inspecting rules did not join another league")
+        attachScreenshot(app, "league-carousel-current")
         XCTAssertTrue(play.isEnabled)
         XCTAssertFalse(app.descendants(matching: .any)["league-clock"].exists)
     }

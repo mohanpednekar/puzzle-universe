@@ -73,6 +73,8 @@ public enum WeeklyLeaguePolicy {
         public let tier: WeeklyLeagueTier
         public let releasedOn: DayKey
         public var id: Int { number }
+        /// Cosmetic display only. Admission continues to use releasedOn/UTC.
+        public var releaseInstant: Date { CanonicalCalendar.globalLeague.boundary(of: releasedOn) }
     }
 
     /// The five announced families/tier assignments are common per occurrence.

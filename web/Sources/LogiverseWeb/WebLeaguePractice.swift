@@ -64,7 +64,9 @@ struct WebPracticeChallenge: Encodable {
     let referenceSeconds: Double?
     let remaining: Int
     let released: Bool
-    let releaseDay: Int
+    let releaseAt: Double
+    let maximum: Int
+    let active: Bool
     let benchmark: Int
 }
 struct WebPracticeSummary: Encodable {
@@ -74,6 +76,8 @@ struct WebPracticeSummary: Encodable {
     let challenges: [WebPracticeChallenge]
     let weekScore: Double
     let benchmark: Int
+    let startsAt: Double
+    let closesAt: Double
     init(_ practice: WebLeaguePractice, today: DayKey, league: League, player: UInt64, region: String?, timestamp: Double) {
         self.league = league.rawValue
         self.name = league.displayName
@@ -84,14 +88,19 @@ struct WebPracticeSummary: Encodable {
         }
         let ledger = practice.week(today, league: league, player: player)
         let entry = WeeklyLeagueEntry(playerKey: player)
+        startsAt = CanonicalCalendar.globalLeague.boundary(of: ledger.week.monday).timeIntervalSince1970
+        closesAt = CanonicalCalendar.globalLeague.boundary(of: ledger.week.next.monday).timeIntervalSince1970
         let open = (practice.weeks ?? [:]).values.contains { $0.week == ledger.week && $0.openAttempt != nil }
         challenges = ledger.announced.map { slot in
-            let reference = ledger.reference(for: slot, entry: entry)?.seconds ?? ledger.best[slot.number]?.reference.seconds
+            let reference = ledger.openAttempt.flatMap { $0.slot == slot ? $0.reference.seconds : nil } ?? ledger.reference(for: slot, entry: entry)?.seconds ?? ledger.best[slot.number]?.reference.seconds
             return WebPracticeChallenge(slot: slot.number, kind: slot.family.displayName(regionCode: region),
                 difficulty: slot.tier.title, available: !open && ledger.available(slot, at: timestamp, entry: entry) && reference != nil,
                 solved: ledger.completedSlots.contains(slot.number), score: ledger.best[slot.number].map { Double($0.score)/Double(LeagueScoring.scale) },
                 referenceSeconds: reference, remaining: ledger.remaining(for: slot, entry: entry),
-                released: today >= slot.releasedOn, releaseDay: slot.releasedOn.isoWeekday, benchmark: slot.tier.benchmark)
+                released: today >= slot.releasedOn,
+                releaseAt: slot.releaseInstant.timeIntervalSince1970,
+                maximum: WeeklyLeaguePolicy.maxAttempts(in: league, firstEntry: false),
+                active: ledger.openAttempt?.slot == slot, benchmark: slot.tier.benchmark)
         }
         weekScore = Double(ledger.total)/Double(LeagueScoring.scale)
         benchmark = ledger.announced.reduce(0) { $0 + $1.tier.benchmark }

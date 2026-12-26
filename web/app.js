@@ -268,6 +268,8 @@ function command(type, extra={}, paint=true) {
 }
 function renderHUD() {
   if (!model) return
+  if(model.mode==='practice'&&!(model.size&&!model.completed)&&practiceZone!==Intl.DateTimeFormat().resolvedOptions().timeZone+'/'+new Date().getTimezoneOffset())renderPractice()
+  updateLeagueDeadline()
   $('streakButton').textContent=`🔥 ${model.streak}`;$('streakButton').disabled=stale||busy
   updateRefill()
   $('core').textContent=`${model.core}/${model.capacity}`; $('vault').textContent=`Vault ${model.vault}`;renderWallet()
@@ -303,6 +305,7 @@ function render() {
   $('gameNavigation').hidden=!has
   document.querySelector('.cosmic-nav').hidden=active
   $('streakButton').hidden=false
+  $('leagueDeadline').hidden=true
   if(model.mode==='today'&&!active)$('title').textContent='Logiverse'
   $('record').hidden=active||!has||!model.completed;$('webAbout').hidden=active||model.mode!=='profile'
   const dailyOpen=model.mode==='today'&&!active
@@ -322,7 +325,7 @@ function render() {
   renderDaily()
   if($('quickGameDialog').open&&!active)renderQuickGame()
   $('savedList').replaceChildren(...model.resume.map(r=>{
-    const b=document.createElement('button');b.textContent=`Resume ${r.name} · ${r.difficulty}${r.day?' · '+r.day:''}`;if(r.id.startsWith('practice|'))b.setAttribute('aria-description','Practice clock continues until completion or UTC week end');b.disabled=stale||busy
+    const b=document.createElement('button');b.textContent=`Resume ${r.name} · ${r.difficulty}${r.day?' · '+r.day:''}`;if(r.id.startsWith('practice|'))b.setAttribute('aria-description','Practice clock continues until completion or the week closes');b.disabled=stale||busy
     b.onclick=()=>command('resume',{resumeID:r.id});return b
   }))
   $('help').hidden=!has&&!exploreMode;$('gameArea').classList.toggle('idle',!has)
@@ -447,31 +450,122 @@ function renderJourney(){
     return el
   }))
 }
+// Display dates in the browser's local timezone; all occurrence IDs and
+// eligibility are still supplied by the unchanged UTC engine.
+// Original vector tier emblems use the same saved IDs and silhouettes as
+// the native LeagueBody. Names are not used as identities.
+function leagueArt(id){
+  const ns='http://www.w3.org/2000/svg'
+  const make=(tag,attributes={},parent)=>{const e=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attributes))e.setAttribute(key,String(value));if(parent)parent.append(e);return e}
+  const svg=make('svg',{viewBox:'-50 -50 100 100','aria-hidden':'true',focusable:'false'})
+  const uid='league-art-'+(++levelArtID),defs=make('defs',{},svg)
+  const gradient=(name,colors)=>{const g=make('radialGradient',{id:uid+name,cx:'.35',cy:'.32'},defs);colors.forEach(([color,offset,opacity=1])=>make('stop',{offset,'stop-color':color,'stop-opacity':opacity},g));return 'url(#'+uid+name+')'}
+  const disc=(r,fill,cx=0,cy=0)=>make('circle',{cx,cy,r,fill},svg)
+  const ring=(r,stroke,width=2)=>make('circle',{cx:0,cy:0,r,fill:'none',stroke,'stroke-width':width},svg)
+  const path=(d,fill,stroke='none',width=2)=>make('path',{d,fill,stroke,'stroke-width':width,'stroke-linecap':'round'},svg)
+  const ellipse=(rx,ry,stroke,width=3,rotation=-18)=>make('ellipse',{cx:0,cy:0,rx,ry,fill:'none',stroke,'stroke-width':width,transform:'rotate('+rotation+')'},svg)
+  const glow=(color)=>disc(50,gradient('glow',[[color,0,.46],[color,.55,.14],[color,1,0]]))
+  const ball=(color,r=24)=>disc(r,gradient('body',[['#fff',0],[color,.4],['#28234b',1]]))
+  switch(id){
+    case 1:path('M-31 -11 L-14 -36 15 -33 35 -9 25 22 1 37 -24 24 -37 4Z','#a59b8c');disc(8,'#756b61',-12,-12);disc(6,'#6a625d',19,5);disc(5,'#817567',-2,21);break
+    case 2:glow('#72ccff');path('M22 22 Q-10 -12 -43 -37 Q-25 5 9 27Z','#82c9fbaa');disc(13,gradient('body',[['#fff',0],['#a4f0ff',.65],['#408bdb',1]]),18,21);break
+    case 3:ball('#b8c2e2',31);disc(8,'#5f6589',-10,-12);disc(6,'#777d9a',13,8);disc(4,'#696c8b',-8,15);break
+    case 4:glow('#86dcca');ellipse(42,15,'#c6e9cf',6);ball('#74dbbd',26);ellipse(42,15,'#e9ecc488',3);break
+    case 9:glow('#ffaf65');ellipse(38,13,'#ffbc7c',6);ellipse(25,9,'#ffe0ba',4);ball('#ff9c4e',13);break
+    case 10:glow('#8cc9ff');ball('#a1cfff',32);ring(39,'#b8ddff55',3);break
+    case 6:glow('#ffac53');ring(28,'#ffbc7255',5);for(let n=0;n<16;n++){const a=n*Math.PI/8,r=32+(n%4)*5;path('M'+(Math.cos(a)*7)+' '+(Math.sin(a)*7)+' L'+(Math.cos(a)*r)+' '+(Math.sin(a)*r),'none','#fbab62bb',2)}ball('#ff9d5c',12);break
+    case 5:glow('#f5a3df');ring(25,'#f8a7c988');ring(37,'#f8a7c944');path('M-26 -40 L10 -6 26 40 -10 6Z','#f3b9e699');ball('#db75be',10);break
+    case 7:glow('#c1b0ff');path('M-5 -46 L7 -46 10 46 -8 46Z','#d7d2ff88');ellipse(37,11,'#c8b2ff',9,0);ball('#cfbaff',12);break
+    case 8:glow('#f7bd70');ellipse(42,13,'#eec272',11,0);disc(24,'#08060d');ring(25,'#fff0bd',3);path('M-42 2 Q0 24 42 2','none','#ffdc99',6);break
+  }
+  return svg
+}
+function practiceLocalTime(seconds){
+  return new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}).format(new Date(seconds*1000))
+}
+function practiceClock(seconds){
+  const total=Math.max(0,Math.floor(seconds)),h=Math.floor(total/3600),m=Math.floor(total%3600/60),s=String(total%60).padStart(2,'0')
+  return h?`${h}:${String(m).padStart(2,'0')}:${s}`:`${m}:${s}`
+}
+let practiceSelection=null,practiceScope='',practiceDrag=null,suppressPracticeClick=false,practiceZone=''
 function renderPractice(){
   const p=model.practice
   if($('practicePanel').hidden||!p)return
+  practiceZone=Intl.DateTimeFormat().resolvedOptions().timeZone+'/'+new Date().getTimezoneOffset()
+  const key=`${p.league}|${p.startsAt}`
+  if(practiceScope!==key){practiceScope=key;practiceSelection=null}
+  const selected=p.challenges.find(c=>c.slot===practiceSelection)??p.challenges.find(c=>c.active)??p.challenges[0]
+  practiceSelection=selected?.slot??null
+  const current=p.leagues.findIndex(l=>l.id===p.league)
   $('practiceLeague').replaceChildren(...p.leagues.map(l=>new Option(l.name,String(l.id))))
   $('practiceLeague').value=String(p.league)
-  const symbols=['◈','☄','☾','◉','✷','✺','ϟ','✦','✧','◉']
-  $('leagueTiles').replaceChildren(...p.leagues.map((league,index)=>{
-    const b=card('',league.name,()=>command('viewPractice',{league:league.id}));b.className='league-tile';b.setAttribute('aria-pressed',String(league.id===p.league))
-    b.append(node('span','league-body',symbols[index]),node('span','league-name',league.name));return b
+  $('leagueTiles').replaceChildren(...Array.from({length:5},(_,i)=>{
+    const offset=i-2,index=current+offset,league=p.leagues[index]
+    if(!league){const gap=node('span','league-gap');gap.setAttribute('aria-hidden','true');return gap}
+    const b=card('',league.name,()=>{if(!suppressPracticeClick)command('viewPractice',{league:league.id})});b.className='league-tile';b.dataset.distance=String(Math.abs(offset))
+    b.setAttribute('aria-pressed',String(offset===0));b.setAttribute('aria-description','Available practice tier')
+    const body=node('span','league-body');body.append(leagueArt(league.id));b.append(body,node('span','league-name',league.name));return b
   }))
-  const l=p.leagues.find(l=>l.id===p.league)
-  $('practiceRules').replaceChildren(...[[l.slots,'Weekly puzzles'],[l.attempts,'Attempts per puzzle'],['×'+l.undoMultiplier,'Undo penalty'],['—','Hints / checks']].map(([value,label])=>{
-    const item=document.createElement('div');item.className='metric';const strong=document.createElement('strong');strong.textContent=value;const text=document.createElement('small');text.textContent=label;item.append(strong,text);return item
-  }))
-  $('practiceScore').textContent=`This week ${p.weekScore.toFixed(2)} · Benchmark ${p.benchmark} pts`
+  $('practicePrevious').disabled=stale||busy||current<=0
+  $('practiceNext').disabled=stale||busy||current>=p.leagues.length-1
+  const l=p.leagues[current]
+  $('practiceRules').replaceChildren(...[[l.slots,'Weekly puzzles'],[l.attempts,'Attempts per puzzle'],['×'+l.undoMultiplier,'Undo penalty'],['—','Hints / checks']].map(([value,label])=>metric(value,label)))
+  const score=$('practiceScore')
+  score.replaceChildren(node('small','','This week '),node('strong','',p.weekScore.toFixed(2)),node('small','',' · Benchmark '+p.benchmark+' pts'))
+  $('practiceOrbit').dataset.league=String(p.league)
+  const weekday=new Intl.DateTimeFormat(undefined,{weekday:'short'})
   $('practiceCards').replaceChildren(...p.challenges.map(c=>{
-    const detail=`${c.difficulty} · ${c.benchmark} pts · ${c.released?c.remaining+' attempts left':'Opens '+['','Mon','Tue','Wed','Thu','Fri'][c.releaseDay]+' UTC'}${c.referenceSeconds==null?'':' · '+Math.round(c.referenceSeconds)+'s reference'}${c.solved?' · '+c.score.toFixed(2):''}`
-    const button=card(c.kind+' · '+detail,`Practice ${c.kind}`,()=>command('startPractice',{league:p.league,slot:c.slot}),!c.available)
-    button.setAttribute('aria-description',detail)
-    cardPlanet(button,model.catalog.find(k=>k.name===c.kind)?.id,c.kind,detail)
-    button.classList.add('practice-card')
-    return button
+    const status=c.active?'Open attempt':c.solved?'Solved':!c.released?'Locked':c.remaining===0?'Exhausted':'Released'
+    const b=card('',`Inspect ${c.kind}`,()=>{practiceSelection=c.slot;renderPractice()})
+    b.className='league-slot';b.dataset.slot=String(c.slot);b.dataset.state=status.toLowerCase().replace(' ','-')
+    b.setAttribute('aria-pressed',String(c.slot===practiceSelection))
+    b.setAttribute('aria-description',`${status} · ${c.released?'Released':'Opens'} ${practiceLocalTime(c.releaseAt)}`)
+    b.append(node('span','league-weekday',weekday.format(new Date(c.releaseAt*1000))),planetDot(model.catalog.find(k=>k.name===c.kind)?.id),node('span','planet-label',c.kind))
+    if(status!=='Released')b.append(node('span','league-slot-state',status==='Locked'?'🔒':status==='Solved'?'✓':status==='Exhausted'?'–':'◷'))
+    return b
   }))
-
+  const detail=$('practiceDetail');detail.replaceChildren()
+  if(selected){
+    const c=selected,desc=node('div','practice-description')
+    desc.append(node('strong','',c.kind),node('small','',c.difficulty+' · '+c.benchmark+' pts'))
+    if(c.solved&&c.score!=null)desc.append(node('small','practice-earned',c.score.toFixed(2)+' pts earned'))
+    detail.append(planetDot(model.catalog.find(k=>k.name===c.kind)?.id),desc)
+    const metrics=node('div','practice-metrics')
+    const count=node('span','attempt-pips');count.setAttribute('role','img');count.setAttribute('aria-label',`${c.remaining} of ${c.maximum} attempts remaining`)
+    for(let i=0;i<c.maximum;i++){const dot=node('i',i<c.remaining?'filled':'empty');dot.setAttribute('aria-hidden','true');count.append(dot)}
+    if(c.referenceSeconds!=null){
+      const time=node('span','reference-clock','◷ '+practiceClock(c.referenceSeconds));time.setAttribute('aria-label','Reference time '+practiceClock(c.referenceSeconds));metrics.append(time)
+    }
+    metrics.append(count);detail.append(metrics)
+    if(!c.released){detail.append(node('small','practice-status','Opens '+practiceLocalTime(c.releaseAt)))}
+    else if(c.active){detail.append(node('small','practice-status','Open attempt · Resume from saved puzzles'))}
+    else if(c.remaining===0){detail.append(node('small','practice-status','No attempts left'))}
+    else{
+      const action=card(c.solved||c.remaining<c.maximum?'Retry':'Open',`Practice ${c.kind}`,()=>command('startPractice',{league:p.league,slot:c.slot}),!c.available)
+      action.className='practice-open';action.setAttribute('aria-description',`${c.difficulty} · ${c.benchmark} pts · ${c.remaining} attempts left`)
+      detail.append(action)
+      if(!c.available)detail.append(node('small','practice-status',model.resume.some(r=>r.id.startsWith('practice|'))?'Finish or abandon the open attempt first':'Board unavailable'))
+    }
+  }
+  updateLeagueDeadline()
 }
+function practiceStep(offset){
+  const p=model?.practice;if(!p||stale||busy)return
+  const index=p.leagues.findIndex(l=>l.id===p.league)+offset
+  if(p.leagues[index])command('viewPractice',{league:p.leagues[index].id})
+}
+function updateLeagueDeadline(){
+  const p=model?.practice,show=model?.mode==='practice'&&!(model.size&&!model.completed)&&p
+  $('leagueDeadline').hidden=!show
+  if(show){
+    $('streakButton').hidden=true
+    const fraction=Math.max(0,Math.min(1,(p.closesAt-Date.now()/1000)/Math.max(1,p.closesAt-p.startsAt)))
+    $('leagueDeadline').style.setProperty('--week-remaining',fraction)
+    $('leagueDeadline').setAttribute('aria-description','Closes '+practiceLocalTime(p.closesAt))
+  }
+}
+
+
 function metric(value,label){const item=document.createElement('div');item.className='metric';const strong=document.createElement('strong');strong.textContent=value;const text=document.createElement('small');text.textContent=label;item.append(strong,text);return item}
 function renderProfile(){
   const p=model.profile;if($('profilePanel').hidden||!p)return
@@ -778,6 +872,30 @@ $('worldCycle').onchange=()=>command('viewWorld',{packID:model.worlds.selected,c
 $('journeyMap').onchange=()=>command('viewJourney',{map:Number($('journeyMap').value)})
 $('advanceJourney').onclick=()=>command('advanceJourney')
 $('practiceLeague').onchange=()=>command('viewPractice',{league:Number($('practiceLeague').value)})
+$('practicePrevious').onclick=()=>practiceStep(-1)
+$('practiceNext').onclick=()=>practiceStep(1)
+$('leagueTiles').addEventListener('pointerdown',e=>{suppressPracticeClick=false;practiceDrag={x:e.clientX,y:e.clientY,id:e.pointerId,scope:practiceScope}})
+$('leagueTiles').addEventListener('pointercancel',()=>{practiceDrag=null})
+$('leagueTiles').addEventListener('pointerup',e=>{
+  if(!practiceDrag||practiceDrag.id!==e.pointerId)return
+  const x=e.clientX-practiceDrag.x,y=e.clientY-practiceDrag.y,scope=practiceDrag.scope;practiceDrag=null
+  if(scope===practiceScope&&Math.abs(x)>40&&Math.abs(x)>Math.abs(y)){
+    suppressPracticeClick=true;practiceStep(x<0?1:-1)
+    setTimeout(()=>{suppressPracticeClick=false},0)
+  }
+})
+$('leagueTiles').addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+    e.preventDefault();practiceStep(e.key==='ArrowLeft'?-1:1)
+    $('leagueTiles').querySelector('[aria-pressed="true"]')?.focus()
+  }
+})
+$('leagueDeadline').onclick=()=>{
+  if(!model?.practice)return
+  $('leagueDeadlineText').textContent=practiceLocalTime(model.practice.closesAt)
+  $('leagueDeadlineDialog').showModal()
+}
+$('leagueDeadlineClose').onclick=()=>$('leagueDeadlineDialog').close()
 $('abandonPractice').onclick=()=>{if(confirm('Abandon this weekly practice attempt? It still counts toward this week’s attempt limit.')){stop();command('abandonPractice')}}
 $('leave').onclick=()=>{stop();command('leave')}
 let dailySwipe=null,dailySwiped=false

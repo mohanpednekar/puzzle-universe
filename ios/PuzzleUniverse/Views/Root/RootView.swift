@@ -86,6 +86,10 @@ struct RootView: View {
                             .accessibilityLabel(shoulderReadout.label)
                             .accessibilityIdentifier("game-clock")
                             .position(x: layout.width / 2, y: layout.centerY)
+                        } else if let week = shoulderReadout.leagueWindow {
+                            LeagueCountdownPill(start: week.start, end: week.end, shoulderWidth: layout.pillWidth,
+                                                targetWidth: layout.itemWidth, targetHeight: layout.targetHeight)
+                                .position(x: layout.width / 2, y: layout.centerY)
                         } else {
                             Label(shoulderReadout.text, systemImage: shoulderReadout.symbol)
                                 .font(.caption2.monospacedDigit().weight(.semibold))
@@ -797,6 +801,60 @@ struct ShoulderReadout: Equatable, Sendable {
     var clock: ShoulderClock?
     /// Independent of the clock: untimed and paused boards are still active puzzles.
     var isActivePuzzle = false
+    var leagueWindow: LeagueCountdownWindow?
+}
+
+struct LeagueCountdownWindow: Equatable, Sendable {
+    let start: Date
+    let end: Date
+}
+
+/// A quiet graphical remaining-week indicator. The exact date and time
+/// are available on tap, with the same target size as the Photon control.
+struct LeagueCountdownPill: View {
+    @Environment(ProgressStore.self) private var store
+    @State private var showDeadline = false
+    let start: Date
+    let end: Date
+    var shoulderWidth: CGFloat? = nil
+    var targetWidth: CGFloat? = nil
+    var targetHeight: CGFloat = 44
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { _ in
+            let fraction = max(0, min(1, end.timeIntervalSince(store.now()) / max(1, end.timeIntervalSince(start))))
+            Button { showDeadline = true } label: {
+                HStack(spacing: 6) {
+                    ZStack {
+                        Circle().stroke(.white.opacity(0.22), lineWidth: 3)
+                        Circle().trim(from: 0, to: CGFloat(fraction))
+                            .stroke(Theme.hint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image(systemName: "trophy.fill").font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.hint)
+                    }.frame(width: 21, height: 21)
+                }
+                .hudCapsule(shoulderWidth: shoulderWidth)
+                .frame(width: targetWidth, height: targetHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("League deadline")
+            .accessibilityValue(end.formatted(date: .complete, time: .shortened))
+            .accessibilityIdentifier("league-deadline")
+        }
+        .popover(isPresented: $showDeadline) {
+            VStack(spacing: 12) {
+                Image(systemName: "trophy.fill").font(.title2).foregroundStyle(Theme.hint)
+                Text("League week closes").font(.headline)
+                Text(end.formatted(date: .complete, time: .shortened))
+                    .multilineTextAlignment(.center).font(.subheadline.monospacedDigit())
+                Button("Done") { showDeadline = false }.frame(minHeight: 44)
+            }
+            .padding(20)
+            .presentationCompactAdaptation(.popover)
+        }
+    }
 }
 
 struct ShoulderClock: Equatable, Sendable {

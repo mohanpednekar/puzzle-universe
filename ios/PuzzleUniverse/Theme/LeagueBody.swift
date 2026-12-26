@@ -2,7 +2,7 @@ import PuzzleCore
 import SwiftUI
 
 /// The body in the sky that stands for a league, from a tumbling asteroid up to a black hole:
-/// Asteroid, Comet, Moon, Planet, Protostar, Hypergiant, Pulsar, Magnetar, Quasar and Singularity. Each has its own
+/// Asteroid, Comet, Moon, Planet, Protostar, Hypergiant, Supernova, Pulsar, Quasar and Singularity. Each has its own
 /// outline as well as its own colours. Moon is the daily Lunar moon (`LevelBody`), so the two
 /// read as the same body. The promotion flight travels from one to the next.
 ///
@@ -29,8 +29,8 @@ struct LeagueBody: View {
                 case .comet: brush.comet()
                 case .moon: break
                 case .planet: brush.planet()
-                case .magnetar: brush.magnetar()
-                case .pulsar: brush.pulsar()
+                case .magnetar: brush.pulsar()
+                case .pulsar: brush.supernova()
                 case .quasar: brush.quasar()
                 case .singularity: brush.singularity()
                 case .protostar: brush.protostar()
@@ -151,23 +151,22 @@ private struct LeagueBrush {
         }
     }
 
-    // MARK: Magnetar
+    // MARK: Supernova (stable saved identity .pulsar)
 
-    /// A tiny, fierce star held in loops of magnetic field.
-    func magnetar() {
-        let amber = tone(1.0, 0.78, 0.35)
-        disc(0, 0, 1, [(amber.opacity(0.45 * halo), 0), (amber.opacity(0.2 * halo), 0.6), (amber.opacity(0), 1)])
-        for (i, reach) in [0.55, 0.75, 0.95].enumerated() {
-            for side in [-1.0, 1.0] {
-                var loop = Path()
-                loop.move(to: CGPoint(x: 0, y: -0.16))
-                loop.addCurve(to: CGPoint(x: 0, y: 0.16),
-                              control1: CGPoint(x: side * reach, y: -reach * 0.9),
-                              control2: CGPoint(x: side * reach, y: reach * 0.9))
-                ctx.stroke(loop, with: .color(tone(1.0, 0.85, 0.45).opacity(0.85 - Double(i) * 0.2)), lineWidth: 0.045)
-            }
+    /// A luminous expanding shell with irregular radial ejecta.
+    func supernova() {
+        let amber = tone(1, 0.63, 0.30)
+        disc(0, 0, 1, [(amber.opacity(0.7 * halo), 0), (amber.opacity(0.25 * halo), 0.62), (amber.opacity(0), 1)])
+        for index in 0..<16 {
+            let angle = Double(index) * 2 * Double.pi / 16
+            let reach = 0.58 + Double((index * 7) % 5) * 0.09
+            var ray = Path()
+            ray.move(to: polar(angle, 0.18))
+            ray.addQuadCurve(to: polar(angle + 0.12, reach), control: polar(angle - 0.10, reach * 0.52))
+            ctx.stroke(ray, with: .color(amber.opacity(0.65)), lineWidth: 0.045)
         }
-        disc(0, 0, 0.24, [(.white, 0), (tone(1.0, 0.92, 0.65), 0.5), (tone(1.0, 0.62, 0.20), 1)])
+        ctx.stroke(circle(0, 0, 0.55), with: .color(amber.opacity(0.52)), lineWidth: 0.08)
+        disc(0, 0, 0.25, [(.white, 0), (tone(1, 0.90, 0.62), 0.5), (amber.opacity(0), 1)])
     }
 
     // MARK: Pulsar
