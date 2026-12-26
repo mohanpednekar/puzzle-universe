@@ -5,6 +5,8 @@ import Foundation
 public enum CanonicalBoardAction: Codable, Equatable, Sendable {
     case set(cell: Int, value: Int?)
     case paint(cells: [Int], value: Int?)
+    case mazeDraw(cells: [Int])
+    case mazeRemove(MazeEdge)
     case note(cell: Int, value: Int)
     case move(PuzzleMove)
     case undo
@@ -31,7 +33,8 @@ public enum CanonicalBoardAction: Codable, Equatable, Sendable {
               original.notes.count == original.puzzle.cellCount,
               original.puzzle.givens.count == original.puzzle.cellCount,
               original.puzzle.solution.count == original.puzzle.cellCount,
-              original.history.allSatisfy({ original.entries.indices.contains($0.cell) }) else {
+              original.history.allSatisfy({ original.entries.indices.contains($0.cell) }),
+              original.hasValidMazeState else {
             throw CanonicalSyncError.invalidIntent
         }
         if original.leagueAttempt != nil {
@@ -55,7 +58,7 @@ public enum CanonicalBoardAction: Codable, Equatable, Sendable {
                 ? session.setRegion(of: cell, to: value) : session.set(cell, to: value)
             guard changed else { throw CanonicalSyncError.invalidIntent }
         case let .paint(cells, value):
-            guard puzzle.kind != .mapColouring, !cells.isEmpty, cells.count <= puzzle.cellCount,
+            guard puzzle.kind != .maze, puzzle.kind != .mapColouring, !cells.isEmpty, cells.count <= puzzle.cellCount,
                   Set(cells).count == cells.count,
                   cells.allSatisfy({ valid($0, value) && !session.isGiven($0) }) else {
                 throw CanonicalSyncError.invalidIntent
@@ -67,6 +70,10 @@ public enum CanonicalBoardAction: Codable, Equatable, Sendable {
             }
             session.endBatch()
             guard changed else { throw CanonicalSyncError.invalidIntent }
+        case let .mazeDraw(cells):
+            guard session.drawMaze(cells) else { throw CanonicalSyncError.invalidIntent }
+        case let .mazeRemove(edge):
+            guard session.removeMaze(edge) else { throw CanonicalSyncError.invalidIntent }
         case let .note(cell, value):
             guard valid(cell, value), puzzle.kind.usesNumberPad,
                   session.toggleNote(value, at: cell) else { throw CanonicalSyncError.invalidIntent }

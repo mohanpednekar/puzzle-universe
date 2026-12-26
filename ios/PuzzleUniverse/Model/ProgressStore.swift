@@ -795,7 +795,7 @@ final class ProgressStore {
             case .deepenHint:
                 scratch.data.canonicalHintOpenAttempts?.remove(expectedAttempt)
             default:
-                if result.entries != existing.entries { scratch.data.canonicalHintOpenAttempts?.remove(expectedAttempt) }
+                if result.entries != existing.entries || result.mazeEdges != existing.mazeEdges { scratch.data.canonicalHintOpenAttempts?.remove(expectedAttempt) }
             }
             if result.completed {
                 scratch.data.canonicalHintOpenAttempts?.remove(expectedAttempt)

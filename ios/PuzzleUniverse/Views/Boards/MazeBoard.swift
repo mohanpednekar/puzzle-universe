@@ -2,16 +2,17 @@ import PuzzleCore
 import SwiftUI
 
 /// A maze: walls from the puzzle's layout, the player's path drawn as a glowing line through
-/// marked cells. Tap or drag through cells to mark them, like painting a nonogram.
+/// literal traversed edges. Swipe to draw, tap an existing edge to remove.
 struct MazeBoard: View {
     let session: GameSession
     let conflicts: Set<Int>
     /// Cells the current hint points at.
     var hintCells: Set<Int> = []
-    let onPaint: (Int, Bool) -> Void
-    let onEnd: () -> Void
+    let onAction: (CanonicalBoardAction, TimeInterval) -> Void
 
-    @State private var lastCell: Int?
+    @State private var points: [MazePoint] = []
+    @State private var strokeStart: ContinuousClock.Instant?
+    @FocusState private var keyboardCell: Int?
     /// Falls back to false when a drag ends or the system cancels it.
     @GestureState private var dragging = false
 
@@ -46,29 +47,41 @@ struct MazeBoard: View {
                 DragGesture(minimumDistance: 0)
                     .updating($dragging) { _, state, _ in state = true }
                     .onChanged { value in
-                        let col = Int(value.location.x / cell), row = Int(value.location.y / cell)
-                        guard (0..<n).contains(col), (0..<n).contains(row) else { return }
-                        let i = row * n + col
-                        if lastCell == nil {
-                            onPaint(i, true)
-                        } else if lastCell != i {
-                            onPaint(i, false)
-                        }
-                        lastCell = i
+                        if points.isEmpty { strokeStart = ContinuousClock().now; points.append(point(value.startLocation, cell)) }
+                        if points.count < 8192 { points.append(point(value.location, cell)) }
                     }
-                    .onEnded { _ in
-                        lastCell = nil
-                        onEnd()
+                    .onEnded { value in
+                        if points.isEmpty { points.append(point(value.startLocation, cell)) }
+                        if points.count < 8192 { points.append(point(value.location, cell)) }
+                        let moved = points.contains {
+                            hypot($0.x - points[0].x, $0.y - points[0].y) * Double(cell) >= 6
+                        }
+                        let cells = MazePath.trace(points, in: puzzle)
+                        let duration = strokeStart.map { start in
+                            let parts = start.duration(to: ContinuousClock().now).components
+                            return max(0, Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
+                        } ?? 0
+                        points = []; strokeStart = nil
+                        if moved {
+                            guard cells.count >= 2 else { return }
+                            onAction(.mazeDraw(cells: cells), duration)
+                        } else if let edge = MazePath.edge(at: point(value.startLocation, cell),
+                                                          drawn: session.mazeEdges, in: puzzle) {
+                            onAction(.mazeRemove(edge), 0)
+                        }
                     }
             )
             .onChange(of: dragging) { _, active in
-                guard !active, lastCell != nil else { return }
-                lastCell = nil
-                onEnd()
+                if !active { points = []; strokeStart = nil }
             }
+            .onChange(of: session.puzzle.id) { _, _ in points = []; strokeStart = nil; keyboardCell = nil }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func point(_ location: CGPoint, _ cell: CGFloat) -> MazePoint {
+        MazePoint(x: Double(location.x / cell), y: Double(location.y / cell))
     }
 
     private func center(_ i: Int, _ cell: CGFloat) -> CGPoint {
@@ -79,21 +92,15 @@ struct MazeBoard: View {
         let entries = session.entries
         let color = puzzle.kind.color
         let bad = conflicts
-        let layout = self.layout
+        let cells = MazePath.trace(points, in: puzzle)
+        let preview = Set(zip(cells, cells.dropFirst()).map { MazeEdge($0.0, $0.1) })
+        let edges = session.mazeEdges.union(preview)
         let n = self.n
         return Canvas { ctx, _ in
             var links = Path()
-            for i in 0..<(n * n) where entries[i] == 1 {
-                // Join each marked cell to marked neighbours through open sides (east and south
-                // only, so every link is drawn once).
-                if i % n < n - 1, layout[i] & Self.east != 0, entries[i + 1] == 1 {
-                    links.move(to: center(i, cell))
-                    links.addLine(to: center(i + 1, cell))
-                }
-                if i / n < n - 1, layout[i] & Self.south != 0, entries[i + n] == 1 {
-                    links.move(to: center(i, cell))
-                    links.addLine(to: center(i + n, cell))
-                }
+            for edge in edges {
+                links.move(to: center(edge.from, cell))
+                links.addLine(to: center(edge.to, cell))
             }
             ctx.stroke(links, with: .color(color.opacity(0.85)),
                        style: StrokeStyle(lineWidth: cell * 0.34, lineCap: .round, lineJoin: .round))
@@ -104,7 +111,7 @@ struct MazeBoard: View {
             }
         }
         .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.15), value: entries)
+
     }
 
     private func wallLayer(cell: CGFloat) -> some View {
@@ -173,14 +180,49 @@ struct MazeBoard: View {
             Color.clear
                 .frame(width: cell, height: cell)
                 .offset(x: CGFloat(i % n) * cell, y: CGFloat(i / n) * cell)
+                .focusable()
+                .focused($keyboardCell, equals: i)
+                .onKeyPress(keys: [.upArrow, .rightArrow, .downArrow, .leftArrow], phases: .down) { press in
+                    let next: Int
+                    switch press.key {
+                    case .upArrow: next = i - n
+                    case .rightArrow: next = i + 1
+                    case .downArrow: next = i + n
+                    case .leftArrow: next = i - 1
+                    default: return .ignored
+                    }
+                    guard MazePath.neighbors(of: i, in: puzzle).contains(next) else { return .handled }
+                    if press.modifiers.contains(.shift) && !press.modifiers.contains(.option) {
+                        onAction(.mazeDraw(cells: [i,next]), 0)
+                    } else if press.modifiers.contains(.option) && !press.modifiers.contains(.shift) {
+                        onAction(.mazeRemove(MazeEdge(i,next)), 0)
+                    }
+                    keyboardCell = next
+                    return .handled
+                }
                 .accessibilityElement()
                 .accessibilityLabel(accessibilityLabel(i))
                 .accessibilityIdentifier("maze-cell-\(i)")
-                .accessibilityAddTraits(session.isGiven(i) ? [] : .isButton)
-                .accessibilityAction {
-                    onPaint(i, true)
-                    onEnd()
+                .accessibilityAddTraits(.isButton)
+                .accessibilityActions {
+                    ForEach(MazePath.neighbors(of: i, in: puzzle), id: \.self) { next in
+                        let edge = MazeEdge(i, next)
+                        if session.mazeEdges.contains(edge) {
+                            Button("Remove " + direction(from: i, to: next) + (session.nextMazeRemovalPenaltySeconds > 0 ? " +\(session.nextMazeRemovalPenaltySeconds)s" : "")) { onAction(.mazeRemove(edge), 0) }
+                        } else {
+                            Button("Draw " + direction(from: i, to: next)) { onAction(.mazeDraw(cells: [i, next]), 0) }
+                        }
+                    }
                 }
+        }
+    }
+
+    private func direction(from: Int, to: Int) -> String {
+        switch to - from {
+        case 1: return "east"
+        case -1: return "west"
+        case n: return "south"
+        default: return "north"
         }
     }
 
@@ -188,7 +230,8 @@ struct MazeBoard: View {
         var parts = ["Row \(i / n + 1), column \(i % n + 1)"]
         if i == entrance { parts.append("entrance") }
         if i == exit { parts.append("exit") }
-        parts.append(session.entries[i] == 1 ? "on your path" : "not on your path")
+        let drawn = MazePath.neighbors(of: i, in: puzzle).filter { session.mazeEdges.contains(MazeEdge(i, $0)) }
+        parts.append(drawn.isEmpty ? "no drawn edges" : "drawn " + drawn.map { direction(from: i, to: $0) }.joined(separator: ", "))
         let open = layout[i]
         let sides = [(Self.north, "north"), (Self.east, "east"), (Self.south, "south"), (Self.west, "west")]
             .filter { open & $0.0 != 0 }.map { $0.1 }

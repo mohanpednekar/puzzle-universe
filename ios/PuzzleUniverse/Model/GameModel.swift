@@ -564,7 +564,7 @@ final class GameModel: SaveWriter {
             leagueWallSeconds = confirmedSession.elapsed
             if confirmedSession.completed { leagueSolveCounted = true }
         }
-        if previous?.entries != confirmedSession.entries { shownHint = nil }
+        if previous?.entries != confirmedSession.entries || previous?.mazeEdges != confirmedSession.mazeEdges { shownHint = nil }
         onlineFailure = false
         if confirmedSession.completed, previous?.completed != true {
             isNewBest = confirmedSession.isTimed && confirmedSession.hintsUsed == 0 &&
@@ -607,6 +607,10 @@ final class GameModel: SaveWriter {
                 try await authority.play(action)
                 try self.publishCanonical()
                 if self.session?.completed == false, let event { self.feedback(event) }
+                switch action {
+                case .mazeDraw, .mazeRemove: self.shownHint = nil
+                default: break
+                }
                 if action == .check {
                     self.checkOffer = self.session?.checkFinding
                     self.feedback(self.checkOffer == nil ? .checkClean : .conflict)
@@ -716,9 +720,7 @@ final class GameModel: SaveWriter {
             let value: Int? = s.entries[cell] == target ? nil : target
             apply(&s, cell: cell) { $0.set(cell, to: value) }
         case .maze:
-            selected = cell
-            let value: Int? = s.entries[cell] == 1 ? nil : 1
-            apply(&s, cell: cell) { $0.set(cell, to: value) }
+            return // MazeBoard identifies the actual edge; a cell tap is not an edit.
         case .shapeFit:
             selected = cell
             let value: Int? = s.entries[cell] == brush ? nil : brush
@@ -794,18 +796,43 @@ final class GameModel: SaveWriter {
         feedback(.toggle)
     }
 
-    /// The value a drag stroke paints: nonograms follow the paint mode, mazes mark the path.
+    /// The literal Maze command is shared by touch, accessibility and canonical authority.
+    func mazeAction(_ action: CanonicalBoardAction, gestureElapsed: TimeInterval = 0) {
+        guard let before = session, before.puzzle.kind == .maze, !isLocked else { return }
+        switch action {
+        case .mazeDraw, .mazeRemove: break
+        default: return
+        }
+        guard var next = try? action.replay(on: before, admittedLeague: before.leagueAttempt != nil) else { return }
+        if isCanonical { submitCanonical(action, feedback: action.haptic); return }
+        // A first committed stroke counts its actual local monotonic duration,
+        // rather than allowing a whole route to be drafted outside the timer.
+        // An unchanged or cancelled stroke never reaches this point. League uses
+        // its own admitted wall clock; Expedition has no timer at all.
+        if next.isTimed, next.leagueAttempt == nil, !ClockStart.isRunning(before), gestureElapsed.isFinite {
+            next.elapsed = max(0, gestureElapsed)
+        }
+        shownHint = nil
+        commit(next)
+        guard session?.mazeEdges == next.mazeEdges else { return } // Expired or replaced while committing.
+        if ownsSave && !next.completed { store.save(next); store.flush() }
+        if !next.completed {
+            let conflict = store.settings.highlightConflicts && !next.conflicts.subtracting(before.conflicts).isEmpty
+            feedback(strongestOf: [action.haptic] + (conflict ? [.conflict] : []))
+        }
+    }
+
+    /// The value a drag stroke paints: nonograms follow the paint mode.
     private var strokeTarget: Int {
         switch session?.puzzle.kind {
-        case .maze: return 1
         case .shapeFit: return brush
         default: return paintMode == .fill ? 1 : 0
         }
     }
 
-    /// Nonogram, maze and shape-fit drag-painting: the first cell decides whether the stroke paints or erases.
+    /// Nonogram and shape-fit drag-painting: the first cell decides whether the stroke paints or erases.
     func paint(_ cell: Int, isFirst: Bool) {
-        guard var s = session, !s.completed, !isLocked, [.nonogram, .maze, .shapeFit].contains(s.puzzle.kind) else { return }
+        guard var s = session, !s.completed, !isLocked, [.nonogram, .shapeFit].contains(s.puzzle.kind) else { return }
         let target = strokeTarget
         if isCanonical {
             if isFirst { canonicalPaintCells = []; canonicalPaintValue = s.entries[cell] == target ? nil : target }
@@ -1128,6 +1155,7 @@ final class GameModel: SaveWriter {
             guard ownsSave, store.recordLeagueSolve(s) else { closeWeeklyAttempt(); return }
             leagueSolveCounted = true
         }
+        if session?.mazeEdges != s.mazeEdges { shownHint = nil }
         session = s
         conflicts = s.conflicts
         if let shown = shownHint, shown.entries != s.entries { shownHint = nil }

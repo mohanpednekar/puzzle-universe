@@ -12,6 +12,7 @@ struct PuzzleBoard: View {
     var onTap: (Int) -> Void = { _ in }
     var onPaint: (Int, Bool) -> Void = { _, _ in }
     var onPaintEnd: () -> Void = {}
+    var onMaze: (CanonicalBoardAction, TimeInterval) -> Void = { _, _ in }
 
     var body: some View {
         switch session.puzzle.kind {
@@ -34,7 +35,7 @@ struct PuzzleBoard: View {
             NonogramBoard(session: session, conflicts: conflicts, selected: selected, hintCells: hintCells,
                           onPaint: onPaint, onEnd: onPaintEnd)
         case .maze:
-            MazeBoard(session: session, conflicts: conflicts, hintCells: hintCells, onPaint: onPaint, onEnd: onPaintEnd)
+            MazeBoard(session: session, conflicts: conflicts, hintCells: hintCells, onAction: onMaze)
         case .shapeFit:
             ShapeFitBoard(session: session, conflicts: conflicts, hintCells: hintCells, onPaint: onPaint, onEnd: onPaintEnd)
         case .pegSolitaire:

@@ -134,8 +134,8 @@ final class HintTests: XCTestCase {
                     sawDeadEnd = true
                     XCTAssertTrue(hint.focus.allSatisfy { p.solution[$0] == 0 }, "a dead end is never on the way through")
                 }
-                let next = try XCTUnwrap(route.first { s.entries[$0] != 1 })
-                s.set(next, to: 1)
+                let next = try XCTUnwrap(route.indices.dropFirst().first { !s.mazeEdges.contains(MazeEdge(route[$0-1], route[$0])) })
+                XCTAssertTrue(s.drawMaze([route[next-1], route[next]]))
             }
             XCTAssertTrue(sawDeadEnd)
         }

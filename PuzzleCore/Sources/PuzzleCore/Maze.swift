@@ -203,3 +203,151 @@ enum Maze {
         return bad
     }
 }
+
+/// A literal open undirected edge. Its canonical orientation is low cell to high cell.
+public struct MazeEdge: Codable, Hashable, Sendable {
+    public let from: Int
+    public let to: Int
+
+    public init(_ a: Int, _ b: Int) {
+        from = min(a, b); to = max(a, b)
+    }
+}
+
+/// Board coordinates measured in cells, not pixels. Straight segments between actual
+/// touch samples are traced by boundary intersections; an exact corner is ambiguous.
+public struct MazePoint: Codable, Hashable, Sendable {
+    public let x: Double
+    public let y: Double
+    public init(x: Double, y: Double) { self.x = x; self.y = y }
+}
+
+public enum MazePath {
+    public static func neighbors(of cell: Int, in puzzle: Puzzle) -> [Int] {
+        guard puzzle.kind == .maze, let layout = puzzle.layout,
+              layout.count == puzzle.cellCount, layout.indices.contains(cell) else { return [] }
+        return Maze.neighbors(cell, n: puzzle.size, layout: layout)
+    }
+
+    public static func isOpen(_ edge: MazeEdge, in puzzle: Puzzle) -> Bool {
+        edge.from < edge.to && neighbors(of: edge.from, in: puzzle).contains(edge.to)
+            && neighbors(of: edge.to, in: puzzle).contains(edge.from)
+    }
+
+    public static func solution(in puzzle: Puzzle) -> [Int] {
+        guard let layout = puzzle.layout, layout.count == puzzle.cellCount else { return [] }
+        let ends = Maze.openings(n: puzzle.size, layout: layout)
+        guard ends.count == 2 else { return [] }
+        let entrance = ends.first { $0 % puzzle.size == 0 } ?? ends[0]
+        let exit = ends.first { $0 != entrance } ?? ends[1]
+        return Maze.route(from: entrance, to: exit, n: puzzle.size, layout: layout) ?? []
+    }
+
+    static func edges(in cells: [Int]) -> Set<MazeEdge> {
+        Set(zip(cells, cells.dropFirst()).map { MazeEdge($0.0, $0.1) })
+    }
+
+    /// Legacy saves stored marked cells. Convert only that already-rendered path once;
+    /// all new sessions explicitly store edges, and never infer links from cells.
+    static func legacyEdges(in puzzle: Puzzle, entries: [Int?]) -> Set<MazeEdge> {
+        guard entries.count == puzzle.cellCount else { return [] }
+        return Set(entries.indices.filter { entries[$0] == 1 }.flatMap { cell in
+            neighbors(of: cell, in: puzzle).filter { entries[$0] == 1 }.map { MazeEdge(cell, $0) }
+        })
+    }
+
+    /// The original weekly reference trace filled marked cells (including empty
+    /// annotations), weighting follow-path, dead-end and correction decisions.
+    /// Keep this score calibration independent of the new literal gameplay edges.
+    static func frozenReferencePercent(in p: Puzzle) -> Int {
+        let route = solution(in: p)
+        guard !route.isEmpty else { return 100 }
+        let layout = p.layout ?? []
+        let n = p.size
+        var marks = p.startEntries
+        var total = 0, count = 0
+        for _ in 0..<min(max(1, p.givens.filter { $0 == nil }.count), 256) {
+            if route.allSatisfy({ marks[$0] == 1 }) { break }
+            var focus: [Int] = []
+            var weight = 150 // mistake
+            if !marks.indices.contains(where: { p.givens[$0] == nil && marks[$0] != nil && p.solution[$0] != 1 }),
+               let i = route.firstIndex(where: { marks[$0] != 1 }) {
+                let last = route[max(0, i - 1)]
+                let cameFrom = i > 1 ? route[i - 2] : nil
+                let wrong = Maze.neighbors(last, n: n, layout: layout).filter { $0 != route[i] && $0 != cameFrom && i > 0 }
+                if wrong.isEmpty { focus = [last]; weight = 100 }
+                else {
+                    var seen: Set<Int> = [last], stack = wrong
+                    while let cell = stack.popLast() {
+                        guard seen.insert(cell).inserted else { continue }
+                        focus.append(cell)
+                        stack += Maze.neighbors(cell, n: n, layout: layout).filter { !seen.contains($0) }
+                    }
+                    focus.sort(); weight = 125
+                }
+            }
+            guard let target = (focus + Array(marks.indices)).first(where: {
+                p.givens[$0] == nil && marks[$0] != p.solution[$0]
+            }) else { break }
+            marks[target] = p.solution[target]
+            total += weight; count += 1
+        }
+        return count > 0 ? min(200, max(100, (total + count / 2) / count)) : 100
+    }
+
+    private static func cell(_ p: MazePoint, n: Int) -> Int? {
+        guard p.x.isFinite, p.y.isFinite, p.x >= 0, p.y >= 0,
+              p.x < Double(n), p.y < Double(n) else { return nil }
+        return Int(p.y) * n + Int(p.x)
+    }
+
+    /// Return the traversed legal prefix only. Neither a wall, leaving the board nor
+    /// ambiguous corner contact may bridge two separate portions of the stroke.
+    public static func trace(_ points: [MazePoint], in puzzle: Puzzle) -> [Int] {
+        guard puzzle.kind == .maze, let layout = puzzle.layout else { return [] }
+        return trace(points, size: puzzle.size, layout: layout)
+    }
+
+    /// View-only preview uses the same boundary traversal with the generated board's
+    /// visible wall masks. Replay always validates against the authoritative Puzzle.
+    public static func trace(_ points: [MazePoint], size n: Int, layout: [Int]) -> [Int] {
+        guard (2...100).contains(n), layout.count == n*n,
+              layout.allSatisfy({ (0...15).contains($0) }), points.count <= 8192, let first = points.first, let start = cell(first, n: n) else { return [] }
+        var path = [start]
+        for (a, b) in zip(points, points.dropFirst()) {
+            guard let end = cell(b, n: n), let initial = cell(a, n: n), initial == path.last else { break }
+            let dx = b.x - a.x, dy = b.y - a.y
+            var row = initial / n, col = initial % n
+            while row * n + col != end {
+                let tx = dx == 0 ? Double.infinity : (Double(col + (dx > 0 ? 1 : 0)) - a.x) / dx
+                let ty = dy == 0 ? Double.infinity : (Double(row + (dy > 0 ? 1 : 0)) - a.y) / dy
+                if abs(tx - ty) < 1e-9 { return path }
+                if tx < ty { col += dx > 0 ? 1 : -1 } else { row += dy > 0 ? 1 : -1 }
+                guard (0..<n).contains(row), (0..<n).contains(col) else { return path }
+                let next = row * n + col
+                guard let last = path.last, Maze.neighbors(last, n: n, layout: layout).contains(next),
+                      Maze.neighbors(next, n: n, layout: layout).contains(last) else { return path }
+                path.append(next)
+                if path.count == 8192 { return path }
+            }
+        }
+        return path
+    }
+
+    /// A tap must actually meet one drawn segment, never a neighbouring empty corridor.
+    /// At a junction's exact centre the direction is ambiguous, so do nothing.
+    public static func edge(at p: MazePoint, drawn: Set<MazeEdge>, in puzzle: Puzzle) -> MazeEdge? {
+        guard cell(p, n: puzzle.size) != nil else { return nil }
+        let n = puzzle.size
+        let hits = drawn.compactMap { edge -> (MazeEdge, Double)? in
+            let x = Double(edge.from % n) + 0.5, y = Double(edge.from / n) + 0.5
+            let dx = Double(edge.to % n) + 0.5 - x, dy = Double(edge.to / n) + 0.5 - y
+            let t = (p.x - x) * dx + (p.y - y) * dy
+            guard t >= 0, t <= 1 else { return nil }
+            let distance = hypot(p.x - x - t * dx, p.y - y - t * dy)
+            return distance <= 0.22 ? (edge, distance) : nil
+        }.sorted { $0.1 < $1.1 }
+        guard let best = hits.first, hits.count == 1 || hits[1].1 - best.1 > 1e-9 else { return nil }
+        return best.0
+    }
+}
